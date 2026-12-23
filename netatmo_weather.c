@@ -1,0 +1,1371 @@
+/*
+ * Netatmo Weather Station receiver for Flipper Zero (868.95 MHz).
+ *
+ * Passively receives the 2-FSK link between a Netatmo base station and its
+ * outdoor / indoor / wind modules with the internal CC1101 and shows the values.
+ */
+#include <furi.h>
+#include <furi_hal.h>
+#include <datetime/datetime.h>
+#include <gui/gui.h>
+#include <gui/view.h>
+#include <gui/view_dispatcher.h>
+#include <notification/notification.h>
+#include <notification/notification_messages.h>
+#include <storage/storage.h>
+#include <stdlib.h>
+
+/* Must come from the SDK: the CC1101 register file is not laid out in
+ * ascending MDMCFG order, so hand-written addresses are easy to get wrong. */
+#include <cc1101_regs.h>
+#include "netatmo_protocol.h"
+
+#define TAG "NetatmoWeather"
+
+#define CO2_CAL_MAX  8
+#define CO2_CAL_PATH APP_DATA_PATH("co2.txt")
+
+#define SENSOR_MAX   24 /* a few stations with their modules */
+#define STALE_MS     (10 * 60 * 1000)
+#define REFRESH_MS   500
+#define BASE_LOST_MS 60000
+#define EVENT_FRAME  1
+
+#define NETATMO_FREQUENCY 868950000u
+
+/* Modules talk every ~6 s, and send full readings about every 50 s. */
+#define RATE_DWELL_MS   15000 /* nothing heard: try the next bit rate */
+#define RATE_CONFIRM_MS 130000 /* short frames only: wait for a full reading */
+#define RATE_HOLD_MS    300000 /* full readings received: stay */
+#define STREAM_STALL_MS 3000
+#define RSSI_HISTORY    6
+
+typedef enum {
+    ViewIdMain,
+    ViewIdDetail,
+} ViewId;
+
+typedef enum {
+    ListReadingValue = 0,
+    ListReadingCo2,
+    ListReadingStatus,
+    ListReadingLink,
+    ListReadingCount,
+} ListReading;
+
+typedef struct {
+    bool used;
+    NetatmoReading data; /* merged from all frame types of this sensor */
+    uint16_t co2_ppm; /* 0 = module not calibrated */
+    float wind_max_kmh; /* highest value received since the app started */
+    int16_t rssi;
+    uint32_t last_seen; /* any frame */
+    uint32_t last_reading; /* full reading; short status frames do not count */
+    uint32_t last_co2;
+    uint32_t frames;
+} Sensor;
+
+typedef struct {
+    NetatmoReading reading;
+    int16_t rssi;
+} RxFrame;
+
+typedef struct {
+    Gui* gui;
+    ViewDispatcher* dispatcher;
+    View* view_main;
+    View* view_detail;
+    NotificationApp* notifications;
+
+    FuriMutex* mutex;
+    FuriTimer* timer;
+    FuriMessageQueue* rx_queue;
+
+    volatile int32_t last_rssi_dbm;
+    volatile bool blink_on;
+    volatile uint8_t rate;
+    volatile uint32_t rx_restarts;
+
+    FuriThread* rx_thread;
+    volatile bool rx_running;
+    bool radio_ok;
+
+    /* Used by the receiver thread only. */
+    NetatmoStream stream;
+    int16_t rssi_history[RSSI_HISTORY];
+    uint8_t rssi_pos;
+    bool got_frame;
+    bool got_full_frame;
+
+    Sensor sensors[SENSOR_MAX];
+    uint8_t sensor_count;
+    uint8_t selected;
+    uint8_t list_reading;
+    uint32_t frames_total;
+
+    NetatmoCo2Cal co2_cal[CO2_CAL_MAX];
+    uint8_t co2_cal_count;
+
+    uint32_t csv_rows; /* written since the app started */
+    bool csv_failed; /* last write did not work, e.g. no SD card */
+} App;
+
+/*
+ * Radio settings to try, best first.  The first line was measured on a real
+ * station: it is centred 40 kHz above the published frequency, and only a bit
+ * clock of 100.8k gets the long runs of zeros in the reading frames across
+ * without losing (100.4k) or gaining (101.4k) a bit.  The others are the
+ * published figures, which disagree with each other: rtl_433's notes say 97.6,
+ * its code samples at 117.6, and an IQ measurement of another station gave 100.
+ */
+typedef struct {
+    const char* name;
+    uint32_t frequency;
+    uint8_t mdmcfg4; /* RX filter 270 kHz | DRATE_E */
+    uint8_t mdmcfg3; /* DRATE_M */
+} BitRate;
+
+static const BitRate bit_rates[] = {
+    {"100.8k", 868990000u, 0x6B, 0xFC},
+    {"100.0k", 868950000u, 0x6B, 0xF8},
+    {"117.6k", 868950000u, 0x6C, 0x29},
+    {"97.6k", 868950000u, 0x6B, 0xEC},
+};
+#define BIT_RATE_COUNT (sizeof(bit_rates) / sizeof(bit_rates[0]))
+
+/*
+ * CC1101 register set, 2-FSK, 50 kHz deviation.
+ *
+ * The sync word differs between stations, so the chip cannot match on it.
+ * Sync detection is off and the packet length infinite, so it delivers a
+ * continuous bit stream in which netatmo_stream_feed() finds the frames.
+ * (Syncing on the 0xAAAA preamble instead was tried on hardware: the start is
+ * delayed until a match, and the RSSI register freezes after it.)
+ *
+ * Register/value pairs, terminated by 0x00, followed by the 8-byte PATABLE.
+ */
+#define PRESET_MDMCFG4_VALUE 9
+#define PRESET_MDMCFG3_VALUE 11
+static const uint8_t netatmo_radio_preset[] = {
+    CC1101_IOCFG0,
+    0x06, // GDO0: sync detected (not used by the app)
+    CC1101_FIFOTHR,
+    0x47, // ADC retention for RX filters below 325 kHz
+    CC1101_PKTCTRL1,
+    0x00, // no status bytes, no address check
+    CC1101_PKTCTRL0,
+    0x02, // infinite length, FIFO mode, no CRC, no whitening
+    CC1101_MDMCFG4,
+    0x6B, // replaced from bit_rates[]
+    CC1101_MDMCFG3,
+    0xF8, // replaced from bit_rates[]
+    CC1101_FSCTRL1,
+    0x06, // IF 152.3 kHz
+    CC1101_MDMCFG2,
+    0x00, // 2-FSK, no preamble/sync detection
+    CC1101_MDMCFG1,
+    0x22,
+    CC1101_MDMCFG0,
+    0x00,
+    CC1101_DEVIATN,
+    0x50, // deviation 50.8 kHz
+    CC1101_MCSM1,
+    0x0C, // stay in RX
+    CC1101_MCSM0,
+    0x18, // autocalibrate on IDLE->RX
+    CC1101_FOCCFG,
+    0x14, // AFC off: long runs of zeros drag it away from the carrier
+    CC1101_BSCFG,
+    0x6C, // bit clock recovery, no data rate offset compensation
+    CC1101_AGCCTRL2,
+    0x07,
+    CC1101_AGCCTRL1,
+    0x00,
+    CC1101_AGCCTRL0,
+    0x91, // AGC never frozen: every burst has its own level
+    CC1101_WORCTRL,
+    0xFB,
+    CC1101_FREND1,
+    0x56,
+    CC1101_FREND0,
+    0x10,
+    0x00,
+    0x00, // end of register list
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, // PATABLE: the app never transmits
+};
+
+/*
+ * ViewDispatcher/View passes the view *model* to draw callbacks (input
+ * callbacks get view context instead).  The model is therefore a pointer slot
+ * holding the App instance; reading the view context in a draw callback would
+ * interpret one byte of heap as the whole app state.
+ */
+static App* app_from_model(void* context) {
+    return *(App**)context;
+}
+
+static void refresh_view(View* view) {
+    with_view_model(view, App * *model, { UNUSED(model); }, true);
+}
+
+/* Modules check in every few seconds even when their readings are not received,
+ * so a module with readings is judged by the age of those. */
+static uint32_t sensor_age(const Sensor* sensor) {
+    bool has_reading = sensor->data.fields & NetatmoFieldBattery;
+    return furi_get_tick() - (has_reading ? sensor->last_reading : sensor->last_seen);
+}
+
+static void format_age(uint32_t ticks, char* out, size_t size) {
+    uint32_t age_s = ticks / 1000;
+    if(age_s < 60) {
+        snprintf(out, size, "%lus", (unsigned long)age_s);
+    } else if(age_s < 3600) {
+        snprintf(out, size, "%lum", (unsigned long)(age_s / 60));
+    } else {
+        snprintf(out, size, "%luh", (unsigned long)(age_s / 3600));
+    }
+}
+
+static char kind_char(NetatmoKind kind) {
+    switch(kind) {
+    case NetatmoKindOutdoor:
+        return 'O';
+    case NetatmoKindIndoor:
+        return 'I';
+    case NetatmoKindWind:
+        return 'W';
+    case NetatmoKindBase:
+        return 'B';
+    case NetatmoKindOther:
+        return '?';
+    default:
+        return 'M';
+    }
+}
+
+static const char* wind_dir_cardinal(float deg);
+
+static void format_db(int value, char* out, size_t size) {
+    if(value <= NETATMO_NO_SIGNAL) {
+        snprintf(out, size, "none");
+    } else {
+        snprintf(out, size, "%ddB", value);
+    }
+}
+
+static void format_temp_hum(const NetatmoReading* data, char* out, size_t size) {
+    char temp[8] = "--.-C";
+    char hum[8] = "--%";
+    if(data->fields & NetatmoFieldTemp) {
+        snprintf(temp, sizeof(temp), "%.1fC", (double)data->temp_c);
+    }
+    if(data->fields & NetatmoFieldHumidity) {
+        snprintf(hum, sizeof(hum), "%u%%", data->humidity);
+    }
+    snprintf(out, size, "%s %s", temp, hum);
+}
+
+static void format_list_value(const Sensor* sensor, uint8_t mode, char* out, size_t size) {
+    const NetatmoReading* data = &sensor->data;
+    char text[12];
+
+    switch(mode) {
+    case ListReadingCo2:
+        if(sensor->co2_ppm) {
+            snprintf(out, size, "%uppm", sensor->co2_ppm);
+        } else if(data->fields & NetatmoFieldCo2) {
+            snprintf(out, size, "raw %lu", (unsigned long)data->co2_raw);
+        } else {
+            snprintf(out, size, "raw --");
+        }
+        break;
+    case ListReadingStatus:
+        snprintf(
+            out,
+            size,
+            "%s%4ddBm",
+            !(data->fields & NetatmoFieldBattery)            ? "" :
+            netatmo_battery_ok(data->kind, data->battery_mv) ? "OK " :
+                                                               "LOW",
+            sensor->rssi);
+        break;
+    case ListReadingLink:
+        if(data->fields & NetatmoFieldLink) {
+            format_db(data->link_db, text, sizeof(text));
+            snprintf(out, size, "link %s", text);
+        } else {
+            snprintf(out, size, "link --");
+        }
+        break;
+    default:
+        if(data->kind == NetatmoKindOutdoor || data->kind == NetatmoKindIndoor) {
+            format_temp_hum(data, out, size);
+        } else if(data->fields & NetatmoFieldWind) {
+            snprintf(
+                out,
+                size,
+                "%.0fkm/h %s",
+                (double)data->wind_kmh,
+                wind_dir_cardinal(data->wind_dir_deg));
+        } else if(data->kind == NetatmoKindBase) {
+            snprintf(out, size, "%u module%s", data->link_count, data->link_count == 1 ? "" : "s");
+        } else if(data->kind == NetatmoKindOther) {
+            snprintf(out, size, "%u bytes", data->raw[0]);
+        } else {
+            snprintf(out, size, "waiting");
+        }
+        break;
+    }
+}
+
+static void draw_sensor_row(
+    Canvas* canvas,
+    const Sensor* sensor,
+    uint8_t y,
+    bool selected,
+    uint8_t reading_mode) {
+    char value[24];
+    char line[40];
+
+    format_list_value(sensor, reading_mode, value, sizeof(value));
+    int pad = 11 - (int)strlen(value);
+    if(pad < 0) pad = 0;
+    snprintf(
+        line,
+        sizeof(line),
+        "%c%08lX%*s%s",
+        kind_char(sensor->data.kind),
+        (unsigned long)sensor->data.id,
+        pad,
+        "",
+        value);
+
+    if(selected) {
+        canvas_set_color(canvas, ColorBlack);
+        canvas_draw_rbox(canvas, 0, y - 7, 128, 9, 2);
+        canvas_set_color(canvas, ColorWhite);
+    }
+
+    /* The selected highlight is one pixel taller below the baseline, so
+     * lower its text by one pixel to keep it visually centred. */
+    uint8_t text_y = y + (selected ? 1 : 0);
+    canvas_draw_str(canvas, 2, text_y, line);
+
+    uint32_t age = sensor_age(sensor);
+    if(reading_mode == ListReadingCo2 && (sensor->data.fields & NetatmoFieldCo2)) {
+        age = furi_get_tick() - sensor->last_co2;
+    }
+    if(age > STALE_MS) {
+        canvas_draw_str(canvas, 122, text_y, "!");
+    }
+
+    if(selected) {
+        canvas_set_color(canvas, ColorBlack);
+    }
+}
+
+static void draw_main(Canvas* canvas, void* context) {
+    App* app = app_from_model(context);
+    uint8_t count;
+    uint8_t selected;
+    uint32_t frames;
+    uint8_t list_reading;
+    bool radio_ok;
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    count = app->sensor_count;
+    selected = app->selected;
+    list_reading = app->list_reading;
+    frames = app->frames_total;
+    radio_ok = app->radio_ok;
+    bool blink_on = app->blink_on;
+
+    canvas_clear(canvas);
+    canvas_set_color(canvas, ColorBlack);
+    const char* title = "Netatmo 868.9";
+    char status[24];
+    if(!radio_ok) {
+        snprintf(status, sizeof(status), "radio error");
+    } else {
+        /* The base station is not a module.  It sends every 6.4 s, so it is
+         * only named while its signal is really there. */
+        uint8_t modules = 0;
+        uint8_t bases = 0;
+        for(uint8_t i = 0; i < count; ++i) {
+            const Sensor* sensor = &app->sensors[i];
+            if(sensor->data.kind != NetatmoKindBase) {
+                modules++;
+            } else if(furi_get_tick() - sensor->last_seen < BASE_LOST_MS) {
+                bases++;
+            }
+        }
+        if(bases > 1) {
+            snprintf(status, sizeof(status), "%u bases + %u", bases, modules);
+            title = "Netatmo"; /* leaves room for the longer text */
+        } else if(bases == 1) {
+            snprintf(status, sizeof(status), "base + %u", modules);
+        } else {
+            snprintf(status, sizeof(status), "%u module%s", modules, modules == 1 ? "" : "s");
+        }
+    }
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 9, title);
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, status);
+    canvas_draw_line(canvas, 0, 11, 127, 11);
+
+    if(count == 0) {
+        canvas_set_font(canvas, FontPrimary);
+        if(radio_ok) {
+            canvas_draw_str_aligned(canvas, 64, 24, AlignCenter, AlignBottom, "Listening...");
+            canvas_set_font(canvas, FontSecondary);
+            char rssi_line[32];
+            snprintf(
+                rssi_line,
+                sizeof(rssi_line),
+                "%sbit/s   %ld dBm",
+                bit_rates[app->rate].name,
+                (long)app->last_rssi_dbm);
+            canvas_draw_str_aligned(canvas, 64, 35, AlignCenter, AlignBottom, rssi_line);
+            canvas_draw_str_aligned(
+                canvas, 64, 46, AlignCenter, AlignBottom, "Outdoor, indoor, wind");
+        } else {
+            canvas_draw_str_aligned(canvas, 64, 36, AlignCenter, AlignBottom, "Radio init failed");
+        }
+    } else {
+        uint8_t first = 0;
+        if(selected >= 4) first = selected - 3;
+        canvas_set_font(canvas, FontKeyboard);
+        for(uint8_t row = 0; row < 4; ++row) {
+            uint8_t index = first + row;
+            if(index >= count) break;
+            if(!app->sensors[index].used) continue;
+            draw_sensor_row(
+                canvas, &app->sensors[index], 20 + row * 10, index == selected, list_reading);
+        }
+    }
+
+    canvas_set_color(canvas, ColorBlack);
+    canvas_draw_line(canvas, 0, 52, 127, 52);
+    canvas_set_font(canvas, FontSecondary);
+    if(count == 0) {
+        canvas_draw_str(canvas, 2, 61, "Waiting for a sensor...");
+    } else {
+        char footer[40];
+        if(app->csv_failed) {
+            snprintf(footer, sizeof(footer), "%lu frames  SD card error", (unsigned long)frames);
+        } else {
+            snprintf(
+                footer,
+                sizeof(footer),
+                "%lu frames  %lu saved",
+                (unsigned long)frames,
+                (unsigned long)app->csv_rows);
+        }
+        canvas_draw_str(canvas, 2, 61, footer);
+    }
+
+    if(blink_on) {
+        canvas_draw_disc(canvas, 124, 58, 2);
+    }
+
+    furi_mutex_release(app->mutex);
+}
+
+static int32_t sin_deg_q8(int32_t deg) {
+    static const uint8_t qsin[91] = {
+        0,   4,   9,   13,  18,  22,  27,  31,  35,  40,  44,  49,  53,  57,  62,  66,
+        70,  75,  79,  83,  87,  91,  96,  100, 104, 108, 112, 116, 120, 124, 127, 131,
+        135, 139, 143, 146, 150, 153, 157, 160, 164, 167, 171, 174, 177, 180, 183, 186,
+        190, 192, 195, 198, 201, 204, 206, 209, 211, 214, 216, 219, 221, 223, 225, 227,
+        229, 231, 233, 235, 236, 238, 240, 241, 243, 244, 245, 246, 247, 248, 249, 250,
+        251, 252, 253, 253, 254, 254, 254, 255, 255, 255, 255,
+    };
+    deg %= 360;
+    if(deg < 0) deg += 360;
+    if(deg <= 90) return qsin[deg];
+    if(deg <= 180) return qsin[180 - deg];
+    if(deg <= 270) return -(int32_t)qsin[deg - 180];
+    return -(int32_t)qsin[360 - deg];
+}
+
+static int32_t cos_deg_q8(int32_t deg) {
+    return sin_deg_q8(deg + 90);
+}
+
+static int32_t round_q8(int32_t val) {
+    return (val + (val >= 0 ? 127 : -127)) / 255;
+}
+
+/* Tom Thumb 4x6 (CC0 / U8g2) for compact labels. */
+static const uint8_t u8g2_font_tom_thumb_4x6_tr[711] =
+    "_\0\2\2\2\3\3\4\4\3\6\0\377\5\377\5\0\0\343\1\315\2\252 \5\340\315\0!\6\265\310"
+    "\254\0\42\6\213\313$\25#\10\227\310\244\241\206\12$\10\227\310\215\70b\2%\10\227\310d\324F\1"
+    "&\10\227\310(\65R\22'\5\251\313\10(\6\266\310\251\62)\10\226\310\304\224\24\0*\6\217\312\244"
+    "\16+\7\217\311\245\225\0,\6\212\310)\0-\5\207\312\14.\5\245\310\4/\7\227\310Ve\4\60"
+    "\7\227\310-k\1\61\6\226\310\255\6\62\7\227\310\350T\16\63\10\227\310\350\224\27\0\64\10\227\310$"
+    "\65b\1\65\10\227\310\214\250\27\0\66\10\227\310\315\221F\0\67\10\227\310\314TF\0\70\10\227\310\214"
+    "\64\324\10\71\10\227\310\214\64\342\2:\6\255\311\244\0;\6\222\310e\5<\7\227\310\246\272\0=\6"
+    "\217\311\354\1>\7\227\310\344\252\4\77\10\227\310\314\224a\2@\7\227\310UC\13A\10\227\310UC"
+    "\251\0B\10\227\310\250\264\322\2C\6\227\310\315ZD\10\227\310\250d-\0E\10\227\310\214\70\342\0"
+    "F\10\227\310\214\70b\4G\10\227\310\315\221\222\0H\10\227\310$\65\224\12I\7\227\310\254X\15J"
+    "\7\227\310\226\252\2K\10\227\310$\265\222\12L\7\227\310\304\346\0M\10\227\310\244\61\224\12N\10\227"
+    "\310\244q\250\0O\7\227\310UV\5P\10\227\310\250\264b\4Q\10\227\310Uj$\1R\10\227\310"
+    "\250\64V\1S\7\227\310\355\274\0T\7\227\310\254\330\2U\7\227\310$W\22V\10\227\310$\253L"
+    "\0W\10\227\310$\65\206\12X\10\227\310$\325R\1Y\10\227\310$UV\0Z\7\227\310\314T\16"
+    "[\7\227\310\214X\16\134\6\217\311\344\2]\7\227\310\314r\4^\5\213\313\65_\5\207\310\14`\6"
+    "\212\313\304\0a\7\223\310\310\65\2b\10\227\310D\225\324\2c\6\223\310\315,d\10\227\310\246\245\222"
+    "\0e\6\223\310\235\2f\10\227\310\246\264b\2g\10\227\307\35\61%\0h\10\227\310D\225\254\0i"
+    "\6\265\310\244\1j\10\233\307f\30U\5k\10\227\310\304\264T\1l\7\227\310\310\326\0m\7\223\310"
+    "<R\0n\7\223\310\250d\5o\7\223\310U\252\2p\10\227\307\250\244V\4q\10\227\307-\225d"
+    "\0r\6\223\310\315\22s\10\223\310\215\70\22\0t\10\227\310\245\25\243\0u\7\223\310$+\11v\10"
+    "\223\310$\65R\2w\7\223\310\244q\4x\7\223\310\244\62\25y\11\227\307$\225dJ\0z\7\223"
+    "\310\254\221\6{\7\227\310\251:\12|\6\265\310(\1}\10\227\310\310\234\222\2~\6\213\313\215\4\0"
+    "\0\0\4\377\377\0";
+
+static const char* wind_dir_cardinal(float deg) {
+    static const char* const dirs[16] = {
+        "N",
+        "NNE",
+        "NE",
+        "ENE",
+        "E",
+        "ESE",
+        "SE",
+        "SSE",
+        "S",
+        "SSW",
+        "SW",
+        "WSW",
+        "W",
+        "WNW",
+        "NW",
+        "NNW",
+    };
+    int32_t d = ((int32_t)(deg + 0.5f)) % 360;
+    if(d < 0) d += 360;
+    return dirs[((d * 2 + 22) / 45) % 16];
+}
+
+static void draw_wind_rose(Canvas* canvas, int32_t cx, int32_t cy, int32_t r, int32_t deg) {
+    canvas_draw_circle(canvas, cx, cy, r);
+
+    int32_t s = sin_deg_q8(deg);
+    int32_t c = cos_deg_q8(deg);
+
+    int32_t tip_r = r - 3;
+    int32_t tail_r = r - 4;
+    int32_t tx = cx + round_q8(s * tip_r);
+    int32_t ty = cy - round_q8(c * tip_r);
+    int32_t bx = cx - round_q8(s * tail_r);
+    int32_t by = cy + round_q8(c * tail_r);
+
+    canvas_draw_line(canvas, bx, by, tx, ty);
+
+    for(int32_t side = -1; side <= 1; side += 2) {
+        int32_t bdeg = deg + 180 + side * 35;
+        int32_t hx = tx + round_q8(sin_deg_q8(bdeg) * 4);
+        int32_t hy = ty - round_q8(cos_deg_q8(bdeg) * 4);
+        canvas_draw_line(canvas, tx, ty, hx, hy);
+    }
+}
+
+static void draw_raw(Canvas* canvas, const NetatmoReading* data) {
+    /* 10 bytes per line, first 30 bytes: enough to compare frames by eye. */
+    for(uint8_t row = 0; row < 3; ++row) {
+        char line[24] = "";
+        for(uint8_t col = 0; col < 10; ++col) {
+            uint8_t index = row * 10 + col;
+            if(index >= data->raw_size) break;
+            snprintf(line + col * 2, sizeof(line) - col * 2, "%02X", data->raw[index]);
+        }
+        canvas_draw_str(canvas, 2, 22 + row * 10, line);
+    }
+}
+
+static void draw_detail(Canvas* canvas, void* context) {
+    App* app = app_from_model(context);
+    Sensor sensor = {0};
+    bool valid = false;
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->sensor_count > 0 && app->selected < app->sensor_count) {
+        sensor = app->sensors[app->selected];
+        valid = sensor.used;
+    }
+    furi_mutex_release(app->mutex);
+
+    canvas_clear(canvas);
+    canvas_set_color(canvas, ColorBlack);
+    canvas_set_font(canvas, FontPrimary);
+
+    if(!valid) {
+        canvas_draw_str_aligned(canvas, 64, 32, AlignCenter, AlignBottom, "No sensor selected");
+        return;
+    }
+
+    const NetatmoReading* data = &sensor.data;
+    char line[40];
+    char age[12];
+    char value[24];
+
+    snprintf(line, sizeof(line), "%08lX", (unsigned long)data->id);
+    canvas_draw_str(canvas, 2, 10, line);
+
+    format_age(sensor_age(&sensor), line, sizeof(line));
+    canvas_set_font(canvas, FontSecondary);
+    uint16_t age_width = canvas_string_width(canvas, "88s");
+    canvas_draw_str_aligned(
+        canvas, 126 - age_width - 4, 10, AlignRight, AlignBottom, netatmo_kind_name(data->kind));
+    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, line);
+    canvas_draw_line(canvas, 0, 13, 127, 13);
+
+    canvas_set_font(canvas, FontKeyboard);
+
+    switch(data->kind) {
+    case NetatmoKindIndoor:
+        format_temp_hum(data, value, sizeof(value));
+        snprintf(line, sizeof(line), "Room: %s", value);
+        canvas_draw_str(canvas, 2, 22, line);
+        format_age(furi_get_tick() - sensor.last_co2, age, sizeof(age));
+        if(sensor.co2_ppm) {
+            snprintf(line, sizeof(line), "CO2:  ~%uppm %s", sensor.co2_ppm, age);
+        } else if(data->fields & NetatmoFieldCo2) {
+            snprintf(line, sizeof(line), "CO2 raw:%lu %s", (unsigned long)data->co2_raw, age);
+        } else {
+            snprintf(line, sizeof(line), "CO2 raw: waiting");
+        }
+        canvas_draw_str(canvas, 2, 32, line);
+        break;
+    case NetatmoKindOutdoor:
+        if(data->fields & NetatmoFieldTemp) {
+            snprintf(line, sizeof(line), "Temp: %.1fC", (double)data->temp_c);
+        } else {
+            snprintf(line, sizeof(line), "Temp: --");
+        }
+        canvas_draw_str(canvas, 2, 22, line);
+        if(data->fields & NetatmoFieldHumidity) {
+            snprintf(line, sizeof(line), "Hum:  %u%%", data->humidity);
+        } else {
+            snprintf(line, sizeof(line), "Hum:  --");
+        }
+        canvas_draw_str(canvas, 2, 32, line);
+        break;
+    case NetatmoKindWind:
+        if(data->fields & NetatmoFieldWind) {
+            const int32_t rose_cx = 113;
+            snprintf(line, sizeof(line), "Wind: %.1fkm/h", (double)data->wind_kmh);
+            canvas_draw_str(canvas, 2, 22, line);
+            snprintf(line, sizeof(line), "Max:  %.1fkm/h", (double)sensor.wind_max_kmh);
+            canvas_draw_str(canvas, 2, 32, line);
+            /* The arrow points where the wind blows to, while the label keeps
+             * the direction it comes from. */
+            draw_wind_rose(canvas, rose_cx, 25, 9, (int32_t)data->wind_dir_deg + 180);
+            snprintf(
+                line,
+                sizeof(line),
+                "%s %u",
+                wind_dir_cardinal(data->wind_dir_deg),
+                data->wind_dir_deg);
+            canvas_set_custom_u8g2_font(canvas, u8g2_font_tom_thumb_4x6_tr);
+            canvas_draw_str_aligned(canvas, rose_cx, 41, AlignCenter, AlignBottom, line);
+            canvas_set_font(canvas, FontKeyboard);
+        } else {
+            canvas_draw_str(canvas, 2, 22, "Wind: --");
+        }
+        break;
+    case NetatmoKindBase:
+        /* The base polls these modules; the value sent with each one is shown
+         * as hex because its meaning is not certain. */
+        canvas_draw_str(canvas, 2, 22, "Polls modules:");
+        for(uint8_t i = 0; i < data->link_count; ++i) {
+            snprintf(line, sizeof(line), "%02X", data->links[i].module);
+            canvas_draw_str(canvas, 2 + i * 18, 32, line);
+            snprintf(line, sizeof(line), "%02X", data->links[i].value);
+            canvas_draw_str(canvas, 2 + i * 18, 42, line);
+        }
+        break;
+    case NetatmoKindOther:
+        draw_raw(canvas, data);
+        break;
+    default:
+        canvas_draw_str(canvas, 2, 22, "Waiting for a full");
+        canvas_draw_str(canvas, 2, 32, "reading (~1 min)");
+        break;
+    }
+
+    if(data->fields & NetatmoFieldBattery) {
+        snprintf(
+            line,
+            sizeof(line),
+            "Batt: %u.%02uV %s",
+            data->battery_mv / 1000,
+            (data->battery_mv % 1000) / 10,
+            netatmo_battery_ok(data->kind, data->battery_mv) ? "OK" : "LOW");
+        canvas_draw_str(canvas, 2, 42, line);
+    }
+
+    if(data->fields & NetatmoFieldLink) {
+        char level[10];
+        format_db(data->link_db, level, sizeof(level));
+        snprintf(line, sizeof(line), "%ddBm  link %s", sensor.rssi, level);
+    } else {
+        snprintf(line, sizeof(line), "%ddBm", sensor.rssi);
+    }
+    canvas_draw_str(canvas, 2, 52, line);
+
+    if(data->fields & NetatmoFieldFirmware) {
+        snprintf(
+            line,
+            sizeof(line),
+            "%04X fw%u #%lu",
+            data->sync,
+            data->firmware,
+            (unsigned long)sensor.frames);
+    } else {
+        snprintf(line, sizeof(line), "%04X #%lu", data->sync, (unsigned long)sensor.frames);
+    }
+    canvas_draw_str(canvas, 2, 61, line);
+}
+
+/* --- CO2 calibration ---------------------------------------------------- */
+
+/* Call with app->mutex held. */
+static void update_co2(App* app, Sensor* sensor) {
+    sensor->co2_ppm = 0;
+    if(!(sensor->data.fields & NetatmoFieldCo2)) return;
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(app->co2_cal[i].id == sensor->data.id) {
+            sensor->co2_ppm = netatmo_co2_ppm(&app->co2_cal[i], sensor->data.co2_raw);
+        }
+    }
+}
+
+static void co2_cal_load(App* app) {
+    char* text = malloc(512);
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    size_t size = 0;
+    if(storage_file_open(file, CO2_CAL_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        size = storage_file_read(file, text, 511);
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    text[size] = '\0';
+
+    app->co2_cal_count = netatmo_co2_cal_parse(text, app->co2_cal, CO2_CAL_MAX);
+    free(text);
+}
+
+static bool co2_cal_save(App* app) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    bool ok = storage_file_open(file, CO2_CAL_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    for(uint8_t i = 0; ok && i < app->co2_cal_count; ++i) {
+        const NetatmoCo2Cal* cal = &app->co2_cal[i];
+        char line[48];
+        int size = snprintf(
+            line,
+            sizeof(line),
+            "%08lX %lu %u %u\n",
+            (unsigned long)cal->id,
+            (unsigned long)cal->raw,
+            cal->ppm,
+            cal->rate);
+        ok = storage_file_write(file, line, size) == (size_t)size;
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+
+/* Take the last raw value of the selected module as fresh air.  A rate that
+ * is already known for the module is kept.  An old value is refused. */
+static void calibrate_fresh_air(App* app) {
+    bool changed = false;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->selected < app->sensor_count) {
+        Sensor* sensor = &app->sensors[app->selected];
+        if((sensor->data.fields & NetatmoFieldCo2) &&
+           (furi_get_tick() - sensor->last_co2) <= STALE_MS) {
+            uint8_t index = 0;
+            while(index < app->co2_cal_count && app->co2_cal[index].id != sensor->data.id)
+                index++;
+            if(index < CO2_CAL_MAX) {
+                NetatmoCo2Cal* cal = &app->co2_cal[index];
+                if(index == app->co2_cal_count) {
+                    app->co2_cal_count++;
+                    cal->id = sensor->data.id;
+                    cal->rate = NETATMO_CO2_RATE;
+                }
+                cal->raw = sensor->data.co2_raw;
+                cal->ppm = NETATMO_FRESH_AIR_PPM;
+                update_co2(app, sensor);
+                changed = true;
+            }
+        }
+    }
+    furi_mutex_release(app->mutex);
+
+    bool ok = changed && co2_cal_save(app);
+    notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
+}
+
+static bool apply_frame(App* app, const RxFrame* frame) {
+    const NetatmoReading* in = &frame->reading;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+
+    Sensor* sensor = NULL;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        if(app->sensors[i].data.id == in->id) {
+            sensor = &app->sensors[i];
+            break;
+        }
+    }
+    bool is_new = (sensor == NULL);
+    if(is_new) {
+        if(app->sensor_count >= SENSOR_MAX) {
+            furi_mutex_release(app->mutex);
+            return false;
+        }
+        const NetatmoReading* list[SENSOR_MAX];
+        for(uint8_t i = 0; i < app->sensor_count; ++i)
+            list[i] = &app->sensors[i].data;
+        uint8_t pos = netatmo_list_position(list, app->sensor_count, in);
+        for(uint8_t i = app->sensor_count; i > pos; --i)
+            app->sensors[i] = app->sensors[i - 1];
+        /* Keep the same device selected, also on its open detail page. */
+        if(app->sensor_count > 0 && pos <= app->selected) app->selected++;
+        app->sensor_count++;
+        sensor = &app->sensors[pos];
+        memset(sensor, 0, sizeof(Sensor));
+        sensor->used = true;
+        sensor->data = *in;
+    } else if(
+        in->kind == NetatmoKindModule ||
+        (in->kind == NetatmoKindOther && sensor->data.kind != NetatmoKindModule &&
+         sensor->data.kind != NetatmoKindOther)) {
+        /* Status or undocumented frame: keep the readings already decoded. */
+        if(in->fields & NetatmoFieldLink) {
+            sensor->data.link_db = in->link_db;
+            sensor->data.fields |= NetatmoFieldLink;
+        }
+        sensor->data.sync = in->sync;
+    } else {
+        uint32_t co2_raw = sensor->data.co2_raw;
+        uint8_t had_co2 = sensor->data.fields & NetatmoFieldCo2;
+        sensor->data = *in;
+        if(had_co2 && !(in->fields & NetatmoFieldCo2)) {
+            /* CO2 is only part of a rare frame: keep the last value. */
+            sensor->data.co2_raw = co2_raw;
+            sensor->data.fields |= NetatmoFieldCo2;
+        }
+    }
+
+    update_co2(app, sensor);
+    if((in->fields & NetatmoFieldWind) && in->wind_kmh > sensor->wind_max_kmh) {
+        sensor->wind_max_kmh = in->wind_kmh;
+    }
+    /* A short burst lasts about 1 ms and can fall between two RSSI samples, so
+     * a sudden drop is followed slowly. */
+    sensor->rssi = (!is_new && frame->rssi < sensor->rssi - 2) ? sensor->rssi - 2 : frame->rssi;
+    sensor->last_seen = furi_get_tick();
+    if(in->fields & NetatmoFieldBattery) sensor->last_reading = sensor->last_seen;
+    if(in->fields & NetatmoFieldCo2) sensor->last_co2 = sensor->last_seen;
+    sensor->frames++;
+    app->frames_total++;
+
+    furi_mutex_release(app->mutex);
+    return is_new;
+}
+
+/* Append a full or undocumented frame to today's CSV file.  The file is closed
+ * after every line, so that nothing is lost when the app or the power goes. */
+static void csv_append(App* app, const RxFrame* frame) {
+    const NetatmoReading* reading = &frame->reading;
+    if(!(reading->fields & NetatmoFieldBattery) && reading->kind != NetatmoKindOther) return;
+
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+    char path[48];
+    snprintf(
+        path,
+        sizeof(path),
+        APP_DATA_PATH("%04u-%02u-%02u.csv"),
+        (unsigned)now.year,
+        (unsigned)now.month,
+        (unsigned)now.day);
+    char time[32];
+    snprintf(
+        time,
+        sizeof(time),
+        "%04u-%02u-%02u %02u:%02u:%02u",
+        (unsigned)now.year,
+        (unsigned)now.month,
+        (unsigned)now.day,
+        (unsigned)now.hour,
+        (unsigned)now.minute,
+        (unsigned)now.second);
+
+    uint16_t ppm = 0;
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(app->co2_cal[i].id == reading->id && (reading->fields & NetatmoFieldCo2)) {
+            ppm = netatmo_co2_ppm(&app->co2_cal[i], reading->co2_raw);
+        }
+    }
+    char line[256];
+    bool ok = netatmo_csv_row(reading, time, ppm, frame->rssi, line, sizeof(line));
+
+    if(ok) {
+        Storage* storage = furi_record_open(RECORD_STORAGE);
+        File* file = storage_file_alloc(storage);
+        ok = storage_file_open(file, path, FSAM_WRITE, FSOM_OPEN_APPEND);
+        if(ok && storage_file_size(file) == 0) {
+            const size_t size = strlen(NETATMO_CSV_HEADER);
+            ok = storage_file_write(file, NETATMO_CSV_HEADER, size) == size;
+        }
+        if(ok) {
+            const size_t size = strlen(line);
+            ok = storage_file_write(file, line, size) == size;
+        }
+        storage_file_close(file);
+        storage_file_free(file);
+        furi_record_close(RECORD_STORAGE);
+    }
+    if(!ok) FURI_LOG_W(TAG, "Cannot write %s", path);
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->csv_failed = !ok;
+    if(ok) app->csv_rows++;
+    furi_mutex_release(app->mutex);
+}
+
+static bool custom_event_callback(void* context, uint32_t event) {
+    App* app = context;
+    if(event != EVENT_FRAME) return false;
+
+    RxFrame frame;
+    while(furi_message_queue_get(app->rx_queue, &frame, 0) == FuriStatusOk) {
+        if(apply_frame(app, &frame)) {
+            notification_message(app->notifications, &sequence_blink_green_100);
+        }
+        FURI_LOG_I(
+            TAG,
+            "%s id=%08lX sync=%04X rssi=%d restarts=%lu",
+            netatmo_kind_name(frame.reading.kind),
+            (unsigned long)frame.reading.id,
+            frame.reading.sync,
+            frame.rssi,
+            (unsigned long)app->rx_restarts);
+        char hex[NETATMO_FRAME_MAX * 2 + 1];
+        for(uint8_t i = 0; i < frame.reading.raw_size; ++i) {
+            snprintf(&hex[i * 2], 3, "%02X", frame.reading.raw[i]);
+        }
+        FURI_LOG_I(TAG, "raw %s", hex);
+        csv_append(app, &frame);
+    }
+    return true;
+}
+
+/* --- Radio -------------------------------------------------------------- */
+
+static uint8_t cc1101_read_status(uint8_t addr) {
+    uint8_t tx[2] = {(uint8_t)(addr | 0xC0), 0};
+    uint8_t rx[2] = {0};
+    furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+    furi_hal_spi_bus_trx(&furi_hal_spi_bus_handle_subghz, tx, rx, sizeof(tx), 1000);
+    furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+    return rx[1];
+}
+
+/* RXBYTES can be misread while the chip updates it (CC1101 errata), so read
+ * it until two values agree. */
+static uint8_t cc1101_rx_bytes(void) {
+    uint8_t value = cc1101_read_status(CC1101_STATUS_RXBYTES);
+    for(int i = 0; i < 4; ++i) {
+        uint8_t again = cc1101_read_status(CC1101_STATUS_RXBYTES);
+        if(again == value) break;
+        value = again;
+    }
+    return value;
+}
+
+static void cc1101_read_rx_fifo(uint8_t* data, uint8_t size) {
+    uint8_t tx[64] = {0};
+    uint8_t rx[64] = {0};
+    furi_check(size < sizeof(tx));
+    tx[0] = 0xFF; // FIFO, read, burst
+    furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+    furi_hal_spi_bus_trx(&furi_hal_spi_bus_handle_subghz, tx, rx, (size_t)size + 1, 1000);
+    furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+    memcpy(data, &rx[1], size);
+}
+
+/* SFRX is only allowed in IDLE or RXFIFO_OVERFLOW; flushing while receiving
+ * leaves the CC1101 deaf. */
+static void radio_restart_rx(App* app) {
+    furi_hal_subghz_idle();
+    furi_hal_subghz_flush_rx();
+    netatmo_stream_reset(&app->stream);
+    furi_hal_subghz_rx();
+}
+
+static void radio_configure(App* app, uint8_t rate) {
+    uint8_t preset[sizeof(netatmo_radio_preset)];
+    memcpy(preset, netatmo_radio_preset, sizeof(preset));
+    preset[PRESET_MDMCFG4_VALUE] = bit_rates[rate].mdmcfg4;
+    preset[PRESET_MDMCFG3_VALUE] = bit_rates[rate].mdmcfg3;
+
+    /* Resets the chip first, so any previous state (even sleep) is fine. */
+    furi_hal_subghz_load_custom_preset(preset);
+    furi_hal_subghz_set_frequency_and_path(bit_rates[rate].frequency);
+    app->rate = rate;
+    radio_restart_rx(app);
+}
+
+/* Runs in the receiver thread, which must never wait for the GUI: the FIFO
+ * overflows after about 5 ms. */
+static void on_frame(const NetatmoReading* reading, void* context) {
+    App* app = context;
+    app->got_frame = true;
+    if(reading->fields & NetatmoFieldBattery) {
+        app->got_full_frame = true;
+    }
+
+    RxFrame frame = {.reading = *reading, .rssi = -200};
+    /* The burst may just have ended, so use the strongest recent sample. */
+    for(int i = 0; i < RSSI_HISTORY; ++i) {
+        if(app->rssi_history[i] > frame.rssi) frame.rssi = app->rssi_history[i];
+    }
+
+    if(furi_message_queue_put(app->rx_queue, &frame, 0) != FuriStatusOk) return;
+    /* One pending event drains the whole queue. */
+    if(furi_message_queue_get_count(app->rx_queue) == 1) {
+        view_dispatcher_send_custom_event(app->dispatcher, EVENT_FRAME);
+    }
+}
+
+static int32_t rx_thread_callback(void* context) {
+    App* app = context;
+    uint32_t last_data = furi_get_tick();
+    uint32_t rate_timer = last_data;
+    uint32_t dwell = RATE_DWELL_MS;
+
+    while(app->rx_running) {
+        uint32_t now = furi_get_tick();
+        uint8_t status = cc1101_rx_bytes();
+        uint8_t available = status & 0x7f;
+
+        if((status & 0x80) || (now - last_data) > STREAM_STALL_MS) {
+            app->rx_restarts++;
+            radio_restart_rx(app);
+            last_data = now;
+        } else if(available > 1) {
+            /* Leave one byte: emptying the FIFO while a byte is being written
+             * can duplicate it (CC1101 errata). */
+            uint8_t data[63];
+            uint8_t size = available - 1;
+            if(size > sizeof(data)) size = sizeof(data);
+            cc1101_read_rx_fifo(data, size);
+            last_data = now;
+
+            app->rssi_history[app->rssi_pos] =
+                (int16_t)((int8_t)cc1101_read_status(CC1101_STATUS_RSSI) / 2 - 74);
+            app->rssi_pos = (app->rssi_pos + 1) % RSSI_HISTORY;
+
+            netatmo_stream_feed(&app->stream, data, size, on_frame, app);
+        }
+
+        if(app->got_full_frame) {
+            dwell = RATE_HOLD_MS;
+            rate_timer = now;
+        } else if(app->got_frame && dwell == RATE_DWELL_MS) {
+            /* Short frames survive a slightly wrong bit rate, long ones do
+             * not, so do not settle yet. */
+            dwell = RATE_CONFIRM_MS;
+            rate_timer = now;
+        }
+        app->got_frame = false;
+        app->got_full_frame = false;
+
+        if(now - rate_timer > dwell) {
+            radio_configure(app, (app->rate + 1) % BIT_RATE_COUNT);
+            dwell = RATE_DWELL_MS;
+            rate_timer = now;
+            last_data = now;
+        }
+        furi_delay_ms(1);
+    }
+    return 0;
+}
+
+static void refresh_timer_callback(void* context) {
+    App* app = context;
+    int32_t rssi = (int32_t)furi_hal_subghz_get_rssi();
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->last_rssi_dbm = rssi;
+    app->blink_on = !app->blink_on;
+    furi_mutex_release(app->mutex);
+    refresh_view(app->view_main);
+    refresh_view(app->view_detail);
+}
+
+static void radio_start(App* app) {
+    if(!furi_hal_subghz_is_frequency_valid(NETATMO_FREQUENCY)) {
+        FURI_LOG_E(TAG, "Frequency %lu is not valid", (unsigned long)NETATMO_FREQUENCY);
+        app->radio_ok = false;
+        return;
+    }
+
+    for(int i = 0; i < RSSI_HISTORY; ++i)
+        app->rssi_history[i] = -200;
+    radio_configure(app, 0);
+    app->radio_ok = true;
+
+    app->rx_running = true;
+    app->rx_thread = furi_thread_alloc_ex("NetatmoRx", 4096, rx_thread_callback, app);
+    furi_thread_set_priority(app->rx_thread, FuriThreadPriorityHigh);
+    furi_thread_start(app->rx_thread);
+}
+
+static void radio_stop(App* app) {
+    if(app->rx_thread) {
+        app->rx_running = false;
+        furi_thread_join(app->rx_thread);
+        furi_thread_free(app->rx_thread);
+        app->rx_thread = NULL;
+    }
+    if(app->radio_ok) {
+        furi_hal_subghz_idle();
+        furi_hal_subghz_sleep();
+    }
+}
+
+static void clear_sensors(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    memset(app->sensors, 0, sizeof(app->sensors));
+    app->sensor_count = 0;
+    app->selected = 0;
+    app->frames_total = 0;
+    furi_mutex_release(app->mutex);
+}
+
+static void remove_selected_sensor(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->sensor_count > 0 && app->selected < app->sensor_count) {
+        for(uint8_t i = app->selected; i + 1 < app->sensor_count; ++i) {
+            app->sensors[i] = app->sensors[i + 1];
+        }
+        app->sensor_count--;
+        memset(&app->sensors[app->sensor_count], 0, sizeof(Sensor));
+        if(app->sensor_count == 0) {
+            app->selected = 0;
+        } else if(app->selected >= app->sensor_count) {
+            app->selected = app->sensor_count - 1;
+        }
+    }
+    furi_mutex_release(app->mutex);
+}
+
+static void select_previous(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->sensor_count > 0) {
+        app->selected = (app->selected + app->sensor_count - 1) % app->sensor_count;
+    }
+    furi_mutex_release(app->mutex);
+}
+
+static void select_next(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->sensor_count > 0) {
+        app->selected = (app->selected + 1) % app->sensor_count;
+    }
+    furi_mutex_release(app->mutex);
+}
+
+static void cycle_list_reading(App* app, int8_t delta) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    int next = (int)app->list_reading + delta;
+    if(next < 0) next += ListReadingCount;
+    app->list_reading = (uint8_t)(next % ListReadingCount);
+    furi_mutex_release(app->mutex);
+}
+
+static bool main_input_callback(InputEvent* event, void* context) {
+    App* app = context;
+
+    if(event->key == InputKeyBack) {
+        if(event->type == InputTypeShort || event->type == InputTypeLong) {
+            view_dispatcher_stop(app->dispatcher);
+            return true;
+        }
+        return false;
+    }
+
+    if(event->type == InputTypeShort || event->type == InputTypeRepeat) {
+        switch(event->key) {
+        case InputKeyUp:
+            select_previous(app);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyDown:
+            select_next(app);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyLeft:
+            cycle_list_reading(app, -1);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyRight:
+            cycle_list_reading(app, 1);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyOk: {
+            /* Still held after clearing the list: do not open a new sensor. */
+            if(event->type != InputTypeShort) return true;
+            furi_mutex_acquire(app->mutex, FuriWaitForever);
+            bool has_sensors = app->sensor_count > 0;
+            furi_mutex_release(app->mutex);
+            if(has_sensors) {
+                refresh_view(app->view_detail);
+                view_dispatcher_switch_to_view(app->dispatcher, ViewIdDetail);
+            }
+            return true;
+        }
+        default:
+            break;
+        }
+    } else if(event->type == InputTypeLong && event->key == InputKeyOk) {
+        clear_sensors(app);
+        refresh_view(app->view_main);
+        return true;
+    }
+
+    return false;
+}
+
+static bool detail_input_callback(InputEvent* event, void* context) {
+    App* app = context;
+
+    if(event->key == InputKeyBack) {
+        if(event->type == InputTypeShort || event->type == InputTypeLong) {
+            refresh_view(app->view_main);
+            view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+            return true;
+        }
+        return false;
+    }
+
+    if(event->type == InputTypeLong && event->key == InputKeyRight) {
+        calibrate_fresh_air(app);
+        refresh_view(app->view_detail);
+        return true;
+    }
+
+    /* No repeat for Left/Right: holding Right calibrates. */
+    if(event->type == InputTypeShort ||
+       (event->type == InputTypeRepeat &&
+        (event->key == InputKeyUp || event->key == InputKeyDown))) {
+        switch(event->key) {
+        case InputKeyUp:
+        case InputKeyLeft:
+            select_previous(app);
+            refresh_view(app->view_detail);
+            return true;
+        case InputKeyDown:
+        case InputKeyRight:
+            select_next(app);
+            refresh_view(app->view_detail);
+            return true;
+        default:
+            break;
+        }
+    } else if(event->type == InputTypeLong && event->key == InputKeyOk) {
+        remove_selected_sensor(app);
+        refresh_view(app->view_main);
+        view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+        return true;
+    }
+
+    return false;
+}
+
+static View* create_view(App* app, ViewDrawCallback draw, ViewInputCallback input) {
+    View* view = view_alloc();
+    view_set_context(view, app); /* input callbacks receive this */
+    view_allocate_model(view, ViewModelTypeLockFree, sizeof(App*));
+    with_view_model(view, App * *model, { *model = app; }, false);
+    view_set_draw_callback(view, draw);
+    view_set_input_callback(view, input);
+    return view;
+}
+
+static App* app_alloc(void) {
+    App* app = malloc(sizeof(App));
+    memset(app, 0, sizeof(App));
+
+    app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    app->rx_queue = furi_message_queue_alloc(8, sizeof(RxFrame));
+
+    app->notifications = furi_record_open(RECORD_NOTIFICATION);
+    app->gui = furi_record_open(RECORD_GUI);
+
+    app->view_main = create_view(app, draw_main, main_input_callback);
+    app->view_detail = create_view(app, draw_detail, detail_input_callback);
+
+    app->dispatcher = view_dispatcher_alloc();
+    view_dispatcher_set_event_callback_context(app->dispatcher, app);
+    view_dispatcher_set_custom_event_callback(app->dispatcher, custom_event_callback);
+    view_dispatcher_add_view(app->dispatcher, ViewIdMain, app->view_main);
+    view_dispatcher_add_view(app->dispatcher, ViewIdDetail, app->view_detail);
+    view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
+
+    /* Bring the radio up *before* the main view is shown: radio_start() takes
+     * tens of milliseconds and nothing repaints until the 500 ms timer tick,
+     * so switching first paints "radio error" for about half a second. */
+    co2_cal_load(app);
+    radio_start(app);
+
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+
+    app->timer = furi_timer_alloc(refresh_timer_callback, FuriTimerTypePeriodic, app);
+    furi_timer_start(app->timer, furi_ms_to_ticks(REFRESH_MS));
+
+    return app;
+}
+
+static void app_free(App* app) {
+    furi_timer_stop(app->timer);
+    furi_timer_free(app->timer);
+
+    radio_stop(app);
+
+    view_dispatcher_remove_view(app->dispatcher, ViewIdMain);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdDetail);
+    view_free(app->view_main);
+    view_free(app->view_detail);
+    view_dispatcher_free(app->dispatcher);
+
+    furi_record_close(RECORD_GUI);
+    furi_record_close(RECORD_NOTIFICATION);
+    furi_message_queue_free(app->rx_queue);
+    furi_mutex_free(app->mutex);
+    free(app);
+}
+
+int32_t netatmo_weather_app(void* p) {
+    UNUSED(p);
+    App* app = app_alloc();
+    view_dispatcher_run(app->dispatcher);
+    app_free(app);
+    return 0;
+}

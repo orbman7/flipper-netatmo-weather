@@ -1,0 +1,12 @@
+# ufbt / fbt build output
+build/
+dist/
+*.fap
+.ufbt/
+.vscode/
+
+# local recordings, can contain private data
+captures/
+*.log
+__pycache__/
+.DS_Store

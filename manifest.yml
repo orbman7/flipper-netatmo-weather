@@ -1,0 +1,10 @@
+# TODO before submitting to the App Catalog: point origin/commit_sha at the
+# repository that holds this Netatmo version, and add screenshots.
+sourcecode:
+  type: git
+  location:
+    origin: https://github.com/OWNER/REPOSITORY.git
+    commit_sha: "0000000000000000000000000000000000000000"
+short_description: Receive Netatmo weather station modules (868.95 MHz)
+description: "@docs/description.md"
+changelog: "@docs/changelog.md"

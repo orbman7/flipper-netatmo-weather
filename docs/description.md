@@ -1,0 +1,15 @@
+# Netatmo Weather
+
+Netatmo Weather is an unofficial, passive 868.95 MHz receiver for the radio modules of the Netatmo Weather Station.
+
+- Outdoor module: temperature, humidity, battery voltage.
+- Additional indoor modules: temperature, humidity, battery voltage and, after a simple calibration, estimated CO2.
+- Wind gauge: wind speed, direction, battery voltage.
+- Base station: its ID and the modules it polls.
+- Other modules are listed with their raw data.
+- Full readings are saved to the SD card as CSV, one file per day.
+- Use Up and Down to select a device and Left and Right to cycle list readings.
+- Press OK for details, or Back to return or exit.
+- Hold OK on the list to clear it, or on the detail page to forget one device.
+
+The base station's own readings (CO2, noise, pressure) are sent over Wi-Fi and cannot be received. No additional hardware is required.

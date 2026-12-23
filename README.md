@@ -1,0 +1,195 @@
+# Netatmo Weather for Flipper Zero
+
+An unofficial app that listens to the 868.95 MHz link between a **Netatmo
+Weather Station** and its modules, using the Flipper's internal CC1101.
+Nothing is transmitted.
+
+Based on the [Bresser Weather app](https://github.com/vindolin/Flipper-Bresser-App-sha256-archive)
+by Thomas Schüßler (vindolin). The radio setup, the decoder and most of the
+screens were changed or rewritten for Netatmo; it no longer receives Bresser
+sensors.
+
+![App icon](icon.png)
+
+> **Status:** tested on a Flipper Zero (Momentum, API 87.1) with one real
+> station with three modules, at 100.8 kbit/s. The wind gauge has only been
+> tested on a PC against a published frame.
+
+## What it can show
+
+| Device | Shown |
+| --- | --- |
+| Outdoor module (NAModule1) | temperature, humidity, battery, firmware |
+| Additional indoor module (NAModule4) | temperature, humidity, battery, firmware, CO2 (needs calibration) |
+| Wind gauge (NAModule2) | wind speed, direction, highest value received, battery, firmware |
+| Base station (NAMain) | its ID and which modules it polls |
+| Other frames with a valid CRC, e.g. rain gauge | raw bytes only: no public description of their payload was found |
+
+The base station's own readings (indoor temperature, CO2, noise, pressure) go
+out over Wi-Fi and are not on this radio link.
+
+## Usage
+
+Build and install with `ufbt launch` (see [Build and test](#build-and-test)), or
+copy a built `dist/netatmo_weather.fap` to `apps/Sub-GHz/` on the SD card. Start
+it from *Apps -> Sub-GHz -> Netatmo Weather*.
+
+Modules send a short status about every 6 s and the temperature modules send a
+full reading less often (50 s to a few minutes between received ones). A new
+module shows `waiting` until then. Allow a few minutes, since the app may first
+have to find the right bit rate.
+
+| Control | Action |
+| --- | --- |
+| Up/Down | Select a device |
+| Left/Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`link`) |
+| OK / Back | Open details / go back or exit |
+| Hold Right (indoor details) | Calibrate CO2 to fresh air |
+| Hold OK (list / details) | Clear all / forget the selected device |
+
+The top bar shows `base + 3` while the base station is heard as well as three
+modules, `2 bases + 6` with a neighbour's station in range, and `3 modules` if no
+base has been heard for a minute. Up to 24 devices are listed. The list is
+grouped by station: the base first, then its modules by ID. Devices with the same
+sync word (on the detail page) are taken to be one station.
+
+List prefix: `O` outdoor, `I` indoor, `W` wind, `B` base, `M` module without a
+full reading yet, `?` undocumented frame. `!` means the shown reading is over 10
+minutes old, even if the module still checks in. The detail page shows the age of
+the last full reading at the top and that of the CO2 value next to it. Its last
+line starts with the station's sync word.
+
+### Saved readings
+
+Every full reading is added to a CSV file on the SD card, one file per day:
+`/ext/apps_data/netatmo_weather/2026-12-23.csv`. The times come from the
+Flipper's clock. Columns: time, ID, type, temperature, humidity, CO2 (ppm and
+raw), wind speed and direction, battery, link, RSSI, and the raw bytes of
+undocumented frames. A field is empty when that frame did not contain the value;
+CO2 comes only every few minutes. The app must be open to record. The bottom of
+the list shows how many readings were saved, or `SD card error`.
+
+### CO2 calibration
+
+Until a module is calibrated, only its raw CO2 number is shown. Air the room
+well, wait for the next CO2 frame (about 5 minutes), open the module's page and
+**hold Right**: the current value is then taken as fresh air (420 ppm). A CO2
+value older than 10 minutes is refused with an error signal. Repeat it
+now and then, since the sensors drift.
+
+For better accuracy, edit `/ext/apps_data/netatmo_weather/co2.txt` with a value
+from the Netatmo app. One line per module: ID, raw number, ppm at that moment,
+rate (1770 if unknown), for example `01123403 155716 736 1770`.
+
+## Protocol
+
+```
+AA AA .. | sync (2) | LEN (1) | payload (LEN bytes) | CRC (2)
+```
+
+2-FSK, about ±50 kHz deviation, 868.95 MHz (Europe). CRC-16 with polynomial
+`0x8005` and init `0xFFFF`, over LEN and payload, high byte first. No
+encryption. Offsets below count from the LEN byte.
+
+| Frame | LEN | Content |
+| --- | --- | --- |
+| all | | 1-4 ID, 5 status, 6 link signal (signed dB, `0x88` = none), see below |
+| module status | `06` | nothing else |
+| outdoor, indoor | `19` | 7-8 battery (LE, 2 mV outdoor, 1 mV indoor), 17 firmware, 22-23 temperature (LE, signed, 0.1 °C), 25 humidity % |
+| indoor with CO2 | `1E` | as above, plus 27-30 probably the raw CO2 sensor signal (LE), see below |
+| wind | `31` | 7-8 battery (LE, 1 mV), 17 firmware, 25-28 two 315° components, 29-32 two 45° components (LE, signed, 0.1 km/h) |
+| base request | `08` | 1-4 base ID, then pairs of module number and a value, see below |
+
+### Uncertain points
+
+* **Sync word.** rtl_433 expects `E712`. A user reported a module it does not
+  decode ([issue 3649](https://github.com/merbanan/rtl_433/issues/3649)).
+  Shifting the posted bits by one shows the same frame format behind sync
+  `8E4B`, with a correct CRC in two of the three short frames. Whether the sync
+  depends on the station or the hardware generation is unknown. The station
+  used for testing has a third one, `E9C8`, which suggests it varies per
+  station. The app accepts any sync word and relies on the CRC.
+* **Indoor or outdoor.** Both send the same frame. The app tells them apart by
+  the raw battery value (below 3500 is outdoor), because the units differ.
+  This matches the test station's owner's labels, but is an inference.
+* **CO2 is sent raw, not in ppm.** Indoor modules send it in a longer frame
+  (`1E`) about every 5 minutes: tag `0E`, then a 4-byte number (LE) that falls as
+  CO2 rises, probably the light level of an infrared sensor. The app uses
+  `ppm = known_ppm * exp(-rate * 1e-7 * (raw - known_raw))`. Fitted to 21
+  readings of two modules against Netatmo's export (500 to 1040 ppm), it was
+  typically within 20 ppm and at worst 33. With only the lowest reading of each
+  module as the known point, and the common rate, the worst error was 41 ppm.
+  The rates were 1706 and 1836; the levels differ a lot, so each module needs
+  its own calibration. On 8 later readings it was not fitted to (580 to 1010
+  ppm), it was off by 4 to 56 ppm, 30 on average (RMS). Above 1040 ppm it is untested. A rare frame (`29`) adds tag `11` with
+  values that stay constant per module, possibly Netatmo's calibration.
+* **Bit rate and frequency.** Sources give 97.6, 100 and 117.6 kbit/s at
+  868.95 MHz. The test station works best at 100.8 kbit/s and 868.99 MHz. The
+  app starts there, tries the published values every 15 s until it hears
+  something, and settles once full readings arrive.
+* **Signal levels.** rtl_433 describes byte 6 as the signal strength "from base"
+  and the values in the base request as those of the modules. On the test
+  station byte 6 varied and differed per module, so it is probably how well the
+  module hears the base. The value in the request was `AA` in all but one frame,
+  which had `88` for one module, so its meaning is unclear; the app shows it as
+  plain hex on the base station's page.
+* **Base with one module.** It would send a request as long as a status frame.
+  The app tells them apart by the first ID byte (`00` base, `01` module), which
+  is inferred from the few published IDs.
+* **915 MHz models** (North America) are not supported.
+
+## Receiver design
+
+As the sync word is unknown, the CC1101 runs with sync detection off and
+infinite packet length, which delivers a continuous bit stream. A thread drains
+the 64-byte FIFO every 1-3 ms and `netatmo_stream_feed()` looks for frames at
+every bit position (about 7% CPU). Learned on hardware:
+
+* Syncing on the `AAAA` preamble also yields a stream, but only after a match,
+  and the RSSI register then stays frozen.
+* Do not log or wait in the receiver thread: the FIFO overflows after 5 ms.
+* Keep the automatic frequency correction off and tune properly instead. Long
+  runs of zero bytes drag it off the carrier, which damaged most long frames.
+* If a bit is still lost in such a run, the decoder puts one zero back and
+  checks the CRC again.
+* Never flush while receiving: `SFRX` outside IDLE leaves the CC1101 deaf.
+
+## Build and test
+
+Uses [ufbt](https://github.com/flipperdevices/flipperzero-ufbt)
+(`python3 -m pip install --user ufbt`). Build with the SDK that matches your
+firmware's API version. Builds against the official SDK 1.5.1 (API 88.2) and the
+Momentum SDK (API 87.1); only the latter was run on a device.
+
+```bash
+ufbt          # build into dist/
+ufbt launch   # build, install and start
+
+# decoder tests on a PC
+gcc -std=c11 -Wall -Wextra -Werror -O1 -o /tmp/test_protocol \
+    netatmo_protocol.c tests/test_protocol.c -lm && /tmp/test_protocol
+```
+
+Received frames are written to the log (`log info` on the USB command line) as
+hex. `tests/record_co2.py` records them on a PC over USB.
+
+```text
+application.fam       Flipper app manifest
+netatmo_weather.c     screens, device list, radio setup, CSV and calibration files
+netatmo_protocol.c/.h decoder, CO2 formula, CSV format (no Flipper dependencies)
+tests/                PC tests and the USB recorder
+docs/, manifest.yml   App Catalog texts and manifest
+```
+
+## Credits
+
+* Payload format: [rtl_433](https://github.com/merbanan/rtl_433)
+  `netatmo_thw.c` by Klaus Peter Renner. This is an independent implementation.
+* Original [Bresser Weather app](https://github.com/vindolin/Flipper-Bresser-App-sha256-archive)
+  by Thomas Schüßler, MIT license.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The copyright notice of the original app is kept.
+
+Netatmo is a trademark of its owner; this project is not affiliated with it.

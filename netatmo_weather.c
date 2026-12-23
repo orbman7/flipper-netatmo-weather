@@ -824,6 +824,36 @@ static void calibrate_fresh_air(App* app) {
     notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
 }
 
+/* The caller holds the mutex.  The same device stays selected, unless it is the
+ * one removed. */
+static void remove_sensor_at(App* app, uint8_t index) {
+    for(uint8_t i = index; i + 1 < app->sensor_count; ++i) {
+        app->sensors[i] = app->sensors[i + 1];
+    }
+    app->sensor_count--;
+    memset(&app->sensors[app->sensor_count], 0, sizeof(Sensor));
+    if(app->selected > index) app->selected--;
+    if(app->selected >= app->sensor_count) {
+        app->selected = app->sensor_count ? app->sensor_count - 1 : 0;
+    }
+}
+
+/* The device not heard for longest, except the selected one, whose detail page
+ * may be open. */
+static uint8_t oldest_sensor(const App* app) {
+    uint32_t now = furi_get_tick();
+    uint32_t oldest_age = 0;
+    uint8_t oldest = app->selected ? 0 : 1;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        uint32_t age = now - app->sensors[i].last_seen;
+        if(i != app->selected && age > oldest_age) {
+            oldest = i;
+            oldest_age = age;
+        }
+    }
+    return oldest;
+}
+
 static bool apply_frame(App* app, const RxFrame* frame) {
     const NetatmoReading* in = &frame->reading;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
@@ -845,10 +875,7 @@ static bool apply_frame(App* app, const RxFrame* frame) {
             furi_mutex_release(app->mutex);
             return false;
         }
-        if(app->sensor_count >= SENSOR_MAX) {
-            furi_mutex_release(app->mutex);
-            return false;
-        }
+        if(app->sensor_count >= SENSOR_MAX) remove_sensor_at(app, oldest_sensor(app));
         const NetatmoReading* list[SENSOR_MAX];
         for(uint8_t i = 0; i < app->sensor_count; ++i)
             list[i] = &app->sensors[i].data;
@@ -1175,16 +1202,7 @@ static void clear_sensors(App* app) {
 static void remove_selected_sensor(App* app) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     if(app->sensor_count > 0 && app->selected < app->sensor_count) {
-        for(uint8_t i = app->selected; i + 1 < app->sensor_count; ++i) {
-            app->sensors[i] = app->sensors[i + 1];
-        }
-        app->sensor_count--;
-        memset(&app->sensors[app->sensor_count], 0, sizeof(Sensor));
-        if(app->sensor_count == 0) {
-            app->selected = 0;
-        } else if(app->selected >= app->sensor_count) {
-            app->selected = app->sensor_count - 1;
-        }
+        remove_sensor_at(app, app->selected);
     }
     furi_mutex_release(app->mutex);
 }

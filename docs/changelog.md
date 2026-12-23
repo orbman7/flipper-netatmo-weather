@@ -7,3 +7,4 @@ v1.0:
 - Groups devices by station and supports several stations in range.
 - Lists a device with undocumented frames only after two frames, and shows arrows when the list is longer than the screen.
 - Corrected CO2 formula: the first one read much too high above about 950 ppm. Calibration needs only one known point per module.
+- When the list is full, a new device replaces the one not heard for longest (idea from Bresser Weather).

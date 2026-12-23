@@ -4,8 +4,10 @@ An unofficial app that listens to the 868.95 MHz link between a **Netatmo
 Weather Station** and its modules, using the Flipper's internal CC1101.
 Nothing is transmitted.
 
-Based on the [Bresser Weather app](https://github.com/vindolin/Flipper-Bresser-App-sha256-archive)
-by Thomas Schüßler (vindolin). The radio setup, the decoder and most of the
+Based on the [Bresser Weather app](https://github.com/vindolin/flipperzero-bresser-weather)
+by Thomas Schüßler (vindolin), version 1.0 from its
+[earlier repository](https://github.com/vindolin/Flipper-Bresser-App-sha256-archive).
+The radio setup, the decoder and most of the
 screens were changed or rewritten for Netatmo; it no longer receives Bresser
 sensors.
 
@@ -49,7 +51,8 @@ have to find the right bit rate.
 
 The top bar shows `base + 3` while the base station is heard as well as three
 modules, `2 bases + 6` with a neighbour's station in range, and `3 modules` if no
-base has been heard for a minute. Up to 24 devices are listed. The list is
+base has been heard for a minute. Up to 24 devices are listed; then a new
+one replaces the device not heard for longest. The list is
 grouped by station: the base first, then its modules by ID. Devices with the same
 sync word (on the detail page) are taken to be one station.
 
@@ -194,7 +197,7 @@ docs/, manifest.yml   App Catalog texts and manifest
 
 * Payload format: [rtl_433](https://github.com/merbanan/rtl_433)
   `netatmo_thw.c` by Klaus Peter Renner. This is an independent implementation.
-* Original [Bresser Weather app](https://github.com/vindolin/Flipper-Bresser-App-sha256-archive)
+* Original [Bresser Weather app](https://github.com/vindolin/flipperzero-bresser-weather)
   by Thomas Schüßler, MIT license.
 
 ## License

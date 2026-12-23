@@ -5,3 +5,4 @@ v1.0:
 - Shows estimated CO2 for indoor modules after a one-button fresh air calibration.
 - Saves full readings to the SD card as CSV, one file per day.
 - Groups devices by station and supports several stations in range.
+- Lists a device with undocumented frames only after two frames, and shows arrows when the list is longer than the screen.

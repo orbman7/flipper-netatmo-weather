@@ -102,6 +102,7 @@ typedef struct {
     uint8_t selected;
     uint8_t list_reading;
     uint32_t frames_total;
+    uint32_t unconfirmed_id; /* undocumented frame received once, 0 = none */
 
     NetatmoCo2Cal co2_cal[CO2_CAL_MAX];
     uint8_t co2_cal_count;
@@ -442,6 +443,11 @@ static void draw_main(Canvas* canvas, void* context) {
     } else {
         uint8_t first = 0;
         if(selected >= 4) first = selected - 3;
+        /* Small arrows in the footer: there are more rows above / below. */
+        for(uint8_t i = 0; i < 3; ++i) {
+            if(first > 0) canvas_draw_line(canvas, 116 - i, 54 + i, 116 + i, 54 + i);
+            if(first + 4 < count) canvas_draw_line(canvas, 116 - i, 62 - i, 116 + i, 62 - i);
+        }
         canvas_set_font(canvas, FontKeyboard);
         for(uint8_t row = 0; row < 4; ++row) {
             uint8_t index = first + row;
@@ -833,6 +839,14 @@ static bool apply_frame(App* app, const RxFrame* frame) {
     }
     bool is_new = (sensor == NULL);
     if(is_new) {
+        /* About once a day, noise passes the 16-bit CRC by chance.  So a device
+         * with an undocumented frame is only listed when its ID is received
+         * a second time. */
+        if(in->kind == NetatmoKindOther && in->id != app->unconfirmed_id) {
+            app->unconfirmed_id = in->id;
+            furi_mutex_release(app->mutex);
+            return false;
+        }
         if(app->sensor_count >= SENSOR_MAX) {
             furi_mutex_release(app->mutex);
             return false;
@@ -1156,6 +1170,7 @@ static void clear_sensors(App* app) {
     app->sensor_count = 0;
     app->selected = 0;
     app->frames_total = 0;
+    app->unconfirmed_id = 0;
     furi_mutex_release(app->mutex);
 }
 

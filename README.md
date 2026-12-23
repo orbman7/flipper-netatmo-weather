@@ -53,6 +53,12 @@ base has been heard for a minute. Up to 24 devices are listed. The list is
 grouped by station: the base first, then its modules by ID. Devices with the same
 sync word (on the detail page) are taken to be one station.
 
+Four devices fit on the screen. Small arrows at the bottom right show that there
+are more above or below; scroll with Up/Down. A device that sends only
+undocumented frames (`?`) is listed once its ID has been received twice, because
+noise passes the checksum by chance about once a day. The CSV file keeps such
+single frames.
+
 List prefix: `O` outdoor, `I` indoor, `W` wind, `B` base, `M` module without a
 full reading yet, `?` undocumented frame. `!` means the shown reading is over 10
 minutes old, even if the module still checks in. The detail page shows the age of

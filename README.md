@@ -134,10 +134,12 @@ encryption. Offsets below count from the LEN byte.
   needs its own known point. It was fitted to 41 readings from one day against
   Netatmo's export (500 to 1560 ppm, taken 3 minutes later, as Netatmo's values
   lag behind). The error was 23 ppm on average (RMS) and 79 at worst; for
-  readings left out of the fit, 25 on average. With only the lowest reading of
-  each module as the known point it was 31 on average and 91 at worst. Above
-  1560 ppm it is untested. An earlier, steeper formula, fitted below 1040 ppm,
-  read up to 500 ppm too high at higher levels. A rare frame (`29`) adds tag `11`
+  readings left out of the fit, 25 on average. Ten later readings, from 1580 to
+  1890 ppm, were off by 44 on average and 73 at worst. With only the lowest
+  reading of each module as the known point, the error over all readings was 38
+  on average and 91 at worst. Above 1900 ppm it is untested. An earlier,
+  steeper formula, fitted below 1040 ppm, read up to 500 ppm too high at higher
+  levels. A rare frame (`29`) adds tag `11`
   with values that stay constant per module, possibly Netatmo's calibration.
 * **Bit rate and frequency.** Sources give 97.6, 100 and 117.6 kbit/s at
   868.95 MHz. The test station works best at 100.8 kbit/s and 868.99 MHz. The

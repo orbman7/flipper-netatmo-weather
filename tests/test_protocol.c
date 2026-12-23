@@ -190,7 +190,8 @@ int main(void) {
 
     test_impossible_values(co2, sizeof(co2));
 
-    /* Raw CO2 signal against what the Netatmo app showed for that moment. */
+    /* Raw CO2 signal against what the Netatmo app showed for that moment.
+     * The last 10 were received after the formula had been fitted. */
     static const struct {
         int module;
         uint32_t raw;
@@ -204,6 +205,9 @@ int main(void) {
         {1, 147663, 589},  {0, 152130, 1249}, {0, 151969, 1257}, {0, 152209, 1260},
         {0, 151969, 1265}, {0, 149755, 1527}, {0, 150389, 1556}, {0, 150309, 1537},
         {1, 145429, 874},  {1, 144488, 977},  {1, 144073, 1038}, {1, 144005, 1063},
+        {0, 149522, 1577}, {0, 149123, 1748}, {0, 149108, 1752}, {0, 149363, 1740},
+        {0, 149520, 1717}, {1, 139445, 1724}, {1, 139365, 1778}, {1, 139046, 1820},
+        {1, 138726, 1872}, {1, 138647, 1889},
     };
     NetatmoCo2Cal cals[2] = {{0, 154000, 977}, {1, 147000, 675}};
     /* Like a fresh air calibration: only the lowest reading of each module. */

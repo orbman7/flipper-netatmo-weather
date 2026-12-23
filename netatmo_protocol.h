@@ -95,7 +95,8 @@ typedef struct {
     uint16_t ppm; /* CO2 at the known point */
 } NetatmoCo2Cal;
 
-/* Two modules fitted together against Netatmo's own values, 500-1560 ppm. */
+/* Two modules fitted together against Netatmo's own values, 500-1560 ppm;
+ * later readings up to 1900 ppm agree. */
 #define NETATMO_CO2_RATE      451e-7f /* per count */
 #define NETATMO_CO2_OFFSET    2000.0f /* ppm */
 #define NETATMO_FRESH_AIR_PPM 420

@@ -101,6 +101,43 @@ static void test_wind_math(void) {
     }
 }
 
+/* Decode a copy of a frame with one 16-bit value changed and a valid CRC. */
+static bool decode_with(const uint8_t* frame, size_t size, size_t at, int value, bool wide) {
+    uint8_t f[NETATMO_FRAME_MAX];
+    NetatmoReading r;
+    memcpy(f, frame, size);
+    f[at] = (uint8_t)value;
+    if(wide) f[at + 1] = (uint8_t)(value >> 8);
+    uint16_t crc = netatmo_crc16(f, size - 2);
+    f[size - 2] = (uint8_t)(crc >> 8);
+    f[size - 1] = (uint8_t)crc;
+    return netatmo_decode_frame(f, size, &r);
+}
+
+/* Frames with a valid CRC but impossible values are noise. */
+static void test_impossible_values(const uint8_t* co2, size_t co2_size) {
+    const size_t n = sizeof(outdoor);
+    /* Battery: 2 mV units below 3500, else 1 mV.  49184 was really received. */
+    assert(!decode_with(outdoor, n, 7, 49184, true));
+    assert(!decode_with(outdoor, n, 7, 0, true));
+    assert(!decode_with(outdoor, n, 7, 1249, true) && decode_with(outdoor, n, 7, 1250, true));
+    assert(decode_with(outdoor, n, 7, 3499, true) && decode_with(outdoor, n, 7, 3500, true));
+    assert(decode_with(outdoor, n, 7, 8000, true) && !decode_with(outdoor, n, 7, 8001, true));
+    assert(
+        !decode_with(co2, co2_size, 7, 2499, true) && decode_with(co2, co2_size, 7, 2500, true));
+    assert(!decode_with(co2, co2_size, 7, 49184, true));
+    assert(!decode_with(wind, sizeof(wind), 7, 49184, true));
+    /* Temperature -60..90 C, humidity up to 100 %, wind below 400 km/h. */
+    assert(decode_with(outdoor, n, 22, -600, true) && !decode_with(outdoor, n, 22, -601, true));
+    assert(decode_with(outdoor, n, 22, 900, true) && !decode_with(outdoor, n, 22, 901, true));
+    assert(decode_with(outdoor, n, 25, 100, false) && !decode_with(outdoor, n, 25, 101, false));
+    assert(!decode_with(wind, sizeof(wind), 25, 20000, true));
+    /* Link level, also in status frames; "nothing heard" stays valid. */
+    assert(!decode_with(outdoor, n, 6, 28, false));
+    assert(!decode_with(status, sizeof(status), 6, 28, false));
+    assert(decode_with(status, sizeof(status), 6, NETATMO_NO_SIGNAL, false));
+}
+
 int main(void) {
     NetatmoReading r;
 
@@ -150,6 +187,8 @@ int main(void) {
     assert(netatmo_decode_frame(co2, sizeof(co2), &r));
     assert(r.kind == NetatmoKindIndoor && (r.fields & NetatmoFieldCo2) && r.co2_raw == 146241);
     assert(fabsf(r.temp_c - 19.0f) < 0.01f && r.humidity == 53 && r.battery_mv == 5087);
+
+    test_impossible_values(co2, sizeof(co2));
 
     /* Raw CO2 signal against what the Netatmo app showed for that moment. */
     static const struct {

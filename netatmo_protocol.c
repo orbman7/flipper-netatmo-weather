@@ -62,7 +62,14 @@ static float atan2_deg(float y, float x) {
     return y < 0.0f ? -a : a;
 }
 
-static void decode_temp_hum(const uint8_t* b, NetatmoReading* out) {
+/* Noise passes the 16-bit CRC now and then.  These limits are far outside what
+ * four batteries can deliver, so they only stop frames that cannot be real. */
+static bool battery_plausible(uint16_t mv) {
+    return mv >= 2500 && mv <= 8000;
+}
+
+/* Returns false if a value is impossible, as in all decoders below. */
+static bool decode_temp_hum(const uint8_t* b, NetatmoReading* out) {
     /*
      * Outdoor and indoor modules share this frame, but the outdoor module
      * sends its battery voltage in units of 2 mV and the indoor one in 1 mV.
@@ -81,17 +88,14 @@ static void decode_temp_hum(const uint8_t* b, NetatmoReading* out) {
     out->fields |= NetatmoFieldBattery | NetatmoFieldFirmware;
 
     int16_t temp_raw = le16(&b[22]);
-    if(temp_raw >= -600 && temp_raw <= 900) {
-        out->temp_c = temp_raw * 0.1f;
-        out->fields |= NetatmoFieldTemp;
-    }
-    if(b[25] <= 100) {
-        out->humidity = b[25];
-        out->fields |= NetatmoFieldHumidity;
-    }
+    if(temp_raw < -600 || temp_raw > 900 || b[25] > 100) return false;
+    out->temp_c = temp_raw * 0.1f;
+    out->humidity = b[25];
+    out->fields |= NetatmoFieldTemp | NetatmoFieldHumidity;
+    return true;
 }
 
-static void decode_wind(const uint8_t* b, NetatmoReading* out) {
+static bool decode_wind(const uint8_t* b, NetatmoReading* out) {
     out->kind = NetatmoKindWind;
     out->battery_mv = (uint16_t)(b[7] | (b[8] << 8));
     out->firmware = b[17];
@@ -102,11 +106,11 @@ static void decode_wind(const uint8_t* b, NetatmoReading* out) {
     float w315 = (float)(le16(&b[25]) + le16(&b[27]));
     float w45 = (float)(le16(&b[29]) + le16(&b[31]));
     float speed = sqrt_approx(w315 * w315 + w45 * w45) * 0.05f;
-    if(speed < 400.0f) {
-        out->wind_kmh = speed;
-        out->wind_dir_deg = (uint16_t)((int)(atan2_deg(w45, w315) + 315.0f) % 360);
-        out->fields |= NetatmoFieldWind;
-    }
+    if(speed >= 400.0f) return false;
+    out->wind_kmh = speed;
+    out->wind_dir_deg = (uint16_t)((int)(atan2_deg(w45, w315) + 315.0f) % 360);
+    out->fields |= NetatmoFieldWind;
+    return true;
 }
 
 bool netatmo_decode_frame(const uint8_t* b, size_t size, NetatmoReading* out) {
@@ -149,11 +153,11 @@ bool netatmo_decode_frame(const uint8_t* b, size_t size, NetatmoReading* out) {
         out->kind = NetatmoKindModule;
         break;
     case NETATMO_LEN_TEMP_HUM:
-        decode_temp_hum(b, out);
+        if(!decode_temp_hum(b, out)) return false;
         break;
     case NETATMO_LEN_CO2:
     case NETATMO_LEN_CO2_EXT:
-        decode_temp_hum(b, out);
+        if(!decode_temp_hum(b, out)) return false;
         out->kind = NetatmoKindIndoor;
         out->battery_mv = (uint16_t)(b[7] | (b[8] << 8));
         if(b[26] == 0x0e) {
@@ -163,7 +167,7 @@ bool netatmo_decode_frame(const uint8_t* b, size_t size, NetatmoReading* out) {
         }
         break;
     case NETATMO_LEN_WIND:
-        decode_wind(b, out);
+        if(!decode_wind(b, out)) return false;
         break;
     default:
         out->kind = NetatmoKindOther;
@@ -171,6 +175,9 @@ bool netatmo_decode_frame(const uint8_t* b, size_t size, NetatmoReading* out) {
         out->fields = 0;
         break;
     }
+    /* A received signal is always below 0 dB. */
+    if((out->fields & NetatmoFieldLink) && out->link_db > 0) return false;
+    if((out->fields & NetatmoFieldBattery) && !battery_plausible(out->battery_mv)) return false;
     return true;
 }
 

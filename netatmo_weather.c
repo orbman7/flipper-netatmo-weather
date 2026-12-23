@@ -102,7 +102,8 @@ typedef struct {
     uint8_t selected;
     uint8_t list_reading;
     uint32_t frames_total;
-    uint32_t unconfirmed_id; /* undocumented frame received once, 0 = none */
+    uint32_t unconfirmed[SENSOR_MAX]; /* IDs received once, not listed yet */
+    uint8_t unconfirmed_next; /* entry to overwrite next */
 
     NetatmoCo2Cal co2_cal[CO2_CAL_MAX];
     uint8_t co2_cal_count;
@@ -854,6 +855,20 @@ static uint8_t oldest_sensor(const App* app) {
     return oldest;
 }
 
+/* True if the ID was received before; otherwise it is remembered.  There is
+ * room for as many IDs as devices, since they take turns on the air. */
+static bool confirm_id(App* app, uint32_t id) {
+    for(uint8_t i = 0; i < SENSOR_MAX; ++i) {
+        if(app->unconfirmed[i] == id) {
+            app->unconfirmed[i] = 0;
+            return true;
+        }
+    }
+    app->unconfirmed[app->unconfirmed_next] = id;
+    app->unconfirmed_next = (uint8_t)((app->unconfirmed_next + 1) % SENSOR_MAX);
+    return false;
+}
+
 static bool apply_frame(App* app, const RxFrame* frame) {
     const NetatmoReading* in = &frame->reading;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
@@ -867,11 +882,10 @@ static bool apply_frame(App* app, const RxFrame* frame) {
     }
     bool is_new = (sensor == NULL);
     if(is_new) {
-        /* About once a day, noise passes the 16-bit CRC by chance.  So a device
-         * with an undocumented frame is only listed when its ID is received
-         * a second time. */
-        if(in->kind == NetatmoKindOther && in->id != app->unconfirmed_id) {
-            app->unconfirmed_id = in->id;
+        /* Now and then, noise passes the 16-bit CRC by chance.  A full reading
+         * has had its values checked; any other frame only gets its device
+         * listed when the same ID is received a second time. */
+        if(!(in->fields & NetatmoFieldBattery) && !confirm_id(app, in->id)) {
             furi_mutex_release(app->mutex);
             return false;
         }
@@ -1195,7 +1209,7 @@ static void clear_sensors(App* app) {
     app->sensor_count = 0;
     app->selected = 0;
     app->frames_total = 0;
-    app->unconfirmed_id = 0;
+    memset(app->unconfirmed, 0, sizeof(app->unconfirmed));
     furi_mutex_release(app->mutex);
 }
 

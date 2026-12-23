@@ -57,10 +57,14 @@ grouped by station: the base first, then its modules by ID. Devices with the sam
 sync word (on the detail page) are taken to be one station.
 
 Four devices fit on the screen. Small arrows at the bottom right show that there
-are more above or below; scroll with Up/Down. A device that sends only
-undocumented frames (`?`) is listed once its ID has been received twice, because
-noise passes the checksum by chance about once a day. The CSV file keeps such
-single frames.
+are more above or below; scroll with Up/Down. A device is
+listed at once after a full reading, otherwise (base, `M`, `?`) when its ID has
+been received twice, because noise sometimes passes the checksum by chance. The
+CSV file keeps single undocumented frames.
+
+Frames with an impossible value are ignored completely, also in the CSV file:
+battery below 2.5 V or above 8 V, temperature outside -60 to 90 °C, humidity
+above 100 %, wind of 400 km/h or more, or a link level above 0 dB.
 
 List prefix: `O` outdoor, `I` indoor, `W` wind, `B` base, `M` module without a
 full reading yet, `?` undocumented frame. `!` means the shown reading is over 10

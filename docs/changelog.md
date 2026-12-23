@@ -5,6 +5,7 @@ v1.0:
 - Shows estimated CO2 for indoor modules after a one-button fresh air calibration.
 - Saves full readings to the SD card as CSV, one file per day.
 - Groups devices by station and supports several stations in range.
-- Lists a device with undocumented frames only after two frames, and shows arrows when the list is longer than the screen.
+- Lists a device without a full reading only after two frames, and shows arrows when the list is longer than the screen.
 - Corrected CO2 formula: the first one read much too high above about 950 ppm. Calibration needs only one known point per module.
 - When the list is full, a new device replaces the one not heard for longest (idea from Bresser Weather).
+- Ignores frames with impossible values, such as a battery at 49 V: they are noise.

@@ -278,7 +278,8 @@ bool netatmo_battery_ok(NetatmoKind kind, uint16_t battery_mv) {
 
 uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw) {
     float delta = (float)((int64_t)cal->raw - (int64_t)raw);
-    float ppm = (float)cal->ppm * exp_approx(delta * (float)cal->rate * 1e-7f);
+    float ppm = ((float)cal->ppm + NETATMO_CO2_OFFSET) * exp_approx(delta * NETATMO_CO2_RATE) -
+                NETATMO_CO2_OFFSET;
     if(ppm < 300.0f) return 300;
     if(ppm > 5000.0f) return 5000;
     return (uint16_t)(ppm + 0.5f);
@@ -300,12 +301,10 @@ uint8_t netatmo_co2_cal_parse(const char* text, NetatmoCo2Cal* cals, uint8_t max
         unsigned long id = strtoul(pos, &pos, 16);
         unsigned long raw = strtoul(pos, &pos, 10);
         unsigned long ppm = strtoul(pos, &pos, 10);
-        unsigned long rate = strtoul(pos, &pos, 10);
-        if(!id || !raw || !ppm || !rate || ppm > 5000 || rate > UINT16_MAX) continue;
+        if(!id || !raw || !ppm || ppm > 5000) continue;
         cals[count].id = (uint32_t)id;
         cals[count].raw = (uint32_t)raw;
         cals[count].ppm = (uint16_t)ppm;
-        cals[count].rate = (uint16_t)rate;
         count++;
     }
     return count;

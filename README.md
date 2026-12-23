@@ -85,7 +85,8 @@ now and then, since the sensors drift.
 
 For better accuracy, edit `/ext/apps_data/netatmo_weather/co2.txt` with a value
 from the Netatmo app. One line per module: ID, raw number, ppm at that moment,
-rate (1770 if unknown), for example `01123403 155716 736 1770`.
+for example `01123403 155716 736`. A fourth number, written by earlier versions,
+is ignored.
 
 ## Protocol
 
@@ -121,14 +122,16 @@ encryption. Offsets below count from the LEN byte.
 * **CO2 is sent raw, not in ppm.** Indoor modules send it in a longer frame
   (`1E`) about every 5 minutes: tag `0E`, then a 4-byte number (LE) that falls as
   CO2 rises, probably the light level of an infrared sensor. The app uses
-  `ppm = known_ppm * exp(-rate * 1e-7 * (raw - known_raw))`. Fitted to 21
-  readings of two modules against Netatmo's export (500 to 1040 ppm), it was
-  typically within 20 ppm and at worst 33. With only the lowest reading of each
-  module as the known point, and the common rate, the worst error was 41 ppm.
-  The rates were 1706 and 1836; the levels differ a lot, so each module needs
-  its own calibration. On 8 later readings it was not fitted to (580 to 1010
-  ppm), it was off by 4 to 56 ppm, 30 on average (RMS). Above 1040 ppm it is untested. A rare frame (`29`) adds tag `11` with
-  values that stay constant per module, possibly Netatmo's calibration.
+  `ppm = (known_ppm + 2000) * exp(-0.0000451 * (raw - known_raw)) - 2000`. One
+  curve fits both test modules, but their levels differ a lot, so each module
+  needs its own known point. It was fitted to 41 readings from one day against
+  Netatmo's export (500 to 1560 ppm, taken 3 minutes later, as Netatmo's values
+  lag behind). The error was 23 ppm on average (RMS) and 79 at worst; for
+  readings left out of the fit, 25 on average. With only the lowest reading of
+  each module as the known point it was 31 on average and 91 at worst. Above
+  1560 ppm it is untested. An earlier, steeper formula, fitted below 1040 ppm,
+  read up to 500 ppm too high at higher levels. A rare frame (`29`) adds tag `11`
+  with values that stay constant per module, possibly Netatmo's calibration.
 * **Bit rate and frequency.** Sources give 97.6, 100 and 117.6 kbit/s at
   868.95 MHz. The test station works best at 100.8 kbit/s and 868.99 MHz. The
   app starts there, tries the published values every 15 s until it hears

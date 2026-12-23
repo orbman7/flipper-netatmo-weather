@@ -85,26 +85,27 @@ typedef struct {
 /*
  * CO2 calibration of one indoor module.  The modules send the raw signal of
  * their infrared sensor, which falls as CO2 rises:
- *     ppm = known_ppm * exp(-rate * (raw - known_raw))
- * The rate is similar between modules, the level is not, so each module needs
- * at least one known point.
+ *     ppm = (known_ppm + OFFSET) * exp(-RATE * (raw - known_raw)) - OFFSET
+ * The curve is the same for the modules measured, the level is not, so each
+ * module needs one known point.
  */
 typedef struct {
     uint32_t id;
     uint32_t raw; /* raw signal at the known point */
     uint16_t ppm; /* CO2 at the known point */
-    uint16_t rate; /* per count, times 10^7 */
 } NetatmoCo2Cal;
 
-/* Mean of two modules fitted against Netatmo's own values, 500-1040 ppm. */
-#define NETATMO_CO2_RATE      1770
+/* Two modules fitted together against Netatmo's own values, 500-1560 ppm. */
+#define NETATMO_CO2_RATE      451e-7f /* per count */
+#define NETATMO_CO2_OFFSET    2000.0f /* ppm */
 #define NETATMO_FRESH_AIR_PPM 420
 
 /* Estimated CO2 in ppm, clamped to 300..5000. */
 uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw);
 
 /*
- * Parse calibration text, one module per line: ID (hex), raw signal, ppm, rate.
+ * Parse calibration text, one module per line: ID (hex), raw signal, ppm.
+ * Anything after that is ignored, such as the rate that older versions stored.
  * Lines that are not valid are skipped.  Returns the number of entries.
  */
 uint8_t netatmo_co2_cal_parse(const char* text, NetatmoCo2Cal* cals, uint8_t max);

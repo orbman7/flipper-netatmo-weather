@@ -781,11 +781,10 @@ static bool co2_cal_save(App* app) {
         int size = snprintf(
             line,
             sizeof(line),
-            "%08lX %lu %u %u\n",
+            "%08lX %lu %u\n",
             (unsigned long)cal->id,
             (unsigned long)cal->raw,
-            cal->ppm,
-            cal->rate);
+            cal->ppm);
         ok = storage_file_write(file, line, size) == (size_t)size;
     }
     storage_file_close(file);
@@ -794,8 +793,8 @@ static bool co2_cal_save(App* app) {
     return ok;
 }
 
-/* Take the last raw value of the selected module as fresh air.  A rate that
- * is already known for the module is kept.  An old value is refused. */
+/* Take the last raw value of the selected module as fresh air.  An old value
+ * is refused. */
 static void calibrate_fresh_air(App* app) {
     bool changed = false;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
@@ -811,7 +810,6 @@ static void calibrate_fresh_air(App* app) {
                 if(index == app->co2_cal_count) {
                     app->co2_cal_count++;
                     cal->id = sensor->data.id;
-                    cal->rate = NETATMO_CO2_RATE;
                 }
                 cal->raw = sensor->data.co2_raw;
                 cal->ppm = NETATMO_FRESH_AIR_PPM;

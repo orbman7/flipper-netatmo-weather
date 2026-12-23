@@ -157,25 +157,26 @@ int main(void) {
         uint32_t raw;
         int ppm;
     } co2_ref[] = {
-        {0, 155660, 715},  {0, 156162, 679}, {0, 156190, 700},  {0, 156424, 658},
-        {0, 157739, 515},  {0, 157821, 515}, {0, 153550, 1040}, {0, 153791, 1022},
-        {0, 154106, 1001}, {1, 145736, 828}, {1, 146241, 785},  {1, 146546, 746},
-        {1, 146705, 724},  {1, 148557, 519}, {1, 148715, 502},  {1, 148477, 506},
-        {1, 148476, 507},  {1, 147903, 541}, {1, 147902, 561},  {1, 147998, 571},
-        {1, 147663, 589},
+        {0, 155660, 715},  {0, 156162, 679},  {0, 156190, 700},  {0, 156424, 658},
+        {0, 157739, 515},  {0, 157821, 515},  {0, 153550, 1040}, {0, 153791, 1022},
+        {0, 154106, 1001}, {1, 145736, 828},  {1, 146241, 785},  {1, 146546, 746},
+        {1, 146705, 724},  {1, 148557, 519},  {1, 148715, 502},  {1, 148477, 506},
+        {1, 148476, 507},  {1, 147903, 541},  {1, 147902, 561},  {1, 147998, 571},
+        {1, 147663, 589},  {0, 152130, 1249}, {0, 151969, 1257}, {0, 152209, 1260},
+        {0, 151969, 1265}, {0, 149755, 1527}, {0, 150389, 1556}, {0, 150309, 1537},
+        {1, 145429, 874},  {1, 144488, 977},  {1, 144073, 1038}, {1, 144005, 1063},
     };
-    NetatmoCo2Cal cals[2] = {{0, 155716, 736, 1706}, {1, 147577, 605, 1836}};
-    /* Fresh air only: lowest reading of each module and the common rate. */
-    NetatmoCo2Cal fresh[2] = {
-        {0, 157739, 515, NETATMO_CO2_RATE}, {1, 148715, 502, NETATMO_CO2_RATE}};
+    NetatmoCo2Cal cals[2] = {{0, 154000, 977}, {1, 147000, 675}};
+    /* Like a fresh air calibration: only the lowest reading of each module. */
+    NetatmoCo2Cal fresh[2] = {{0, 157821, 515}, {1, 148715, 502}};
     for(size_t i = 0; i < sizeof(co2_ref) / sizeof(co2_ref[0]); ++i) {
         int module = co2_ref[i].module;
-        assert(abs((int)netatmo_co2_ppm(&cals[module], co2_ref[i].raw) - co2_ref[i].ppm) <= 34);
-        assert(abs((int)netatmo_co2_ppm(&fresh[module], co2_ref[i].raw) - co2_ref[i].ppm) <= 42);
+        assert(abs((int)netatmo_co2_ppm(&cals[module], co2_ref[i].raw) - co2_ref[i].ppm) <= 80);
+        assert(abs((int)netatmo_co2_ppm(&fresh[module], co2_ref[i].raw) - co2_ref[i].ppm) <= 95);
     }
-    for(int delta = -9000; delta <= 9000; delta += 500) {
-        double exact = 736.0 * exp(delta * 1706e-7);
-        double got = netatmo_co2_ppm(&cals[0], (uint32_t)(155716 - delta));
+    for(int delta = -9000; delta <= 25000; delta += 500) {
+        double exact = 2977.0 * exp(delta * 451e-7) - 2000.0;
+        double got = netatmo_co2_ppm(&cals[0], (uint32_t)(154000 - delta));
         assert(exact < 300 || exact > 5000 || fabs(got - exact) <= 1.0);
     }
     assert(netatmo_co2_ppm(&cals[0], 0) == 5000);
@@ -183,10 +184,10 @@ int main(void) {
 
     /* Calibration file: bad or short lines must not swallow the next one. */
     NetatmoCo2Cal parsed[3];
-    const char* text = "01123403 155716 736 1706\r\n\n# note\n01123404 147083 684\n"
-                       "01123405 1 99999 5\n01123406 5 420 1770";
+    const char* text = "01123403 155716 736 1706\r\n\n# note\n01123404 147083\n"
+                       "01123405 1 99999\n01123406 5 420";
     assert(netatmo_co2_cal_parse(text, parsed, 3) == 2);
-    assert(parsed[0].id == 0x01123403 && parsed[0].raw == 155716 && parsed[0].rate == 1706);
+    assert(parsed[0].id == 0x01123403 && parsed[0].raw == 155716 && parsed[0].ppm == 736);
     assert(parsed[1].id == 0x01123406 && parsed[1].ppm == 420);
     assert(netatmo_co2_cal_parse(text, parsed, 1) == 1);
     assert(netatmo_co2_cal_parse("", parsed, 3) == 0);

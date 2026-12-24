@@ -17,3 +17,4 @@ v1.0:
 - Adds a setting to delete CSV files and CO2 calibrations older than 7, 30, 90 or 180 days, after a confirmation and at each start. Off by default.
 - A CO2 calibration can be deleted in Config.
 - CO2 calibrations without a date, from older versions, get the current date at the start.
+- Highlights CO2 values from 1600 ppm on and beeps when one is received. The level and the beep can be changed in Config.

@@ -9,7 +9,7 @@ Netatmo Weather is an unofficial, passive 868.95 MHz receiver for the radio modu
 - Other modules are listed with their raw data.
 - Full readings are saved to the SD card as CSV, one file per day.
 - Use Up and Down to select a device and Right to cycle list readings.
-- Press Left for the Config screen: °C or °F, the EU or US frequency (916.0 MHz, experimental and untested), CO2 calibration, and when to delete old data (never by default).
+- Press Left for the Config screen: °C or °F, the EU or US frequency (916.0 MHz, experimental and untested), CO2 calibration, the CO2 level to highlight and beep at (1600 ppm by default), and when to delete old data (never by default).
 - Press OK for details, or Back to return or exit.
 - Hold OK on the list to clear it, or on the detail page to forget one device.
 

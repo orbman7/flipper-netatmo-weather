@@ -39,6 +39,14 @@
 #define CONFIG_TEMP    "Temperature"
 #define CONFIG_REGION  "Region"
 #define CONFIG_PRUNE   "Prune days"
+#define CONFIG_ALERT   "CO2 alert ppm"
+#define CONFIG_BEEP    "CO2 beep"
+
+/* CO2 alert levels offered in Config, in ppm */
+#define CO2_ALERT_MIN     800
+#define CO2_ALERT_MAX     3000
+#define CO2_ALERT_STEP    200
+#define CO2_ALERT_DEFAULT 1600
 
 #define SENSOR_MAX    24 /* a few stations with their modules */
 #define STALE_MS      (10 * 60 * 1000)
@@ -74,6 +82,8 @@ typedef enum {
     ConfigItemTemp,
     ConfigItemRegion,
     ConfigItemCalibrate,
+    ConfigItemAlert,
+    ConfigItemBeep,
     ConfigItemPrune,
 } ConfigItem;
 
@@ -157,6 +167,8 @@ typedef struct {
 
     volatile bool region_us;
     volatile bool retune; /* tells the receiver thread that the region changed */
+    volatile uint16_t co2_alert; /* ppm, highlighted from this level on */
+    bool co2_beep;
     volatile bool fahrenheit; /* on the screen only, the CSV keeps Celsius */
 
     uint32_t csv_rows; /* written since the app started */
@@ -391,6 +403,19 @@ static void
     }
 }
 
+static bool co2_is_high(const App* app, const Sensor* sensor) {
+    return sensor->co2_ppm && sensor->co2_ppm >= app->co2_alert;
+}
+
+/* Text in FontKeyboard on a box in the current colour, for a high CO2 level. */
+static void draw_inverse(Canvas* canvas, uint8_t x, uint8_t y, const char* text, Color box) {
+    canvas_set_color(canvas, box);
+    canvas_draw_box(canvas, x - 1, y - 8, strlen(text) * 6 + 1, 10);
+    canvas_set_color(canvas, box == ColorBlack ? ColorWhite : ColorBlack);
+    canvas_draw_str(canvas, x, y, text);
+    canvas_set_color(canvas, box);
+}
+
 /* XBM: one byte per row, leftmost pixel in the lowest bit */
 static const uint8_t radio_symbol[] = {0x3E, 0x41, 0x1C, 0x22, 0x08}; /* 7x5 */
 static const uint8_t tiny_circle[] = {0x02, 0x05, 0x02}; /* 3x3 */
@@ -402,7 +427,8 @@ static void draw_sensor_row(
     uint8_t y,
     bool selected,
     uint8_t reading_mode,
-    bool fahrenheit) {
+    bool fahrenheit,
+    bool inverse) {
     char value[24];
     char id[10];
 
@@ -441,7 +467,11 @@ static void draw_sensor_row(
         *space = '\0';
         value_x += pad ? 2 : (percent ? 5 : 4);
     }
-    canvas_draw_str(canvas, value_x, text_y, value);
+    if(inverse) {
+        draw_inverse(canvas, value_x, text_y, value, selected ? ColorWhite : ColorBlack);
+    } else {
+        canvas_draw_str(canvas, value_x, text_y, value);
+    }
 
     /* Just received: a radio symbol after a long frame, a tiny circle after any
      * other, right after the ID and centred on the text height.  Next to a wind
@@ -560,7 +590,8 @@ static void draw_main(Canvas* canvas, void* context) {
                 20 + row * 10,
                 index == selected,
                 list_reading,
-                app->fahrenheit);
+                app->fahrenheit,
+                list_reading == ListReadingCo2 && co2_is_high(app, &app->sensors[index]));
         }
     }
 
@@ -755,6 +786,10 @@ static void draw_detail(Canvas* canvas, void* context) {
             snprintf(line, sizeof(line), "CO2 raw: waiting");
         }
         canvas_draw_str(canvas, 2, 32, line);
+        if(co2_is_high(app, &sensor)) {
+            snprintf(value, sizeof(value), "~%uppm", sensor.co2_ppm);
+            draw_inverse(canvas, 38, 32, value, ColorBlack);
+        }
         break;
     case NetatmoKindOutdoor:
         if(data->fields & NetatmoFieldTemp) {
@@ -852,6 +887,8 @@ static void draw_detail(Canvas* canvas, void* context) {
 
 /* A missing or damaged file leaves the defaults. */
 static void config_load(App* app) {
+    app->co2_alert = CO2_ALERT_DEFAULT;
+    app->co2_beep = true;
     Storage* storage = furi_record_open(RECORD_STORAGE);
     FlipperFormat* file = flipper_format_file_alloc(storage);
     FuriString* text = furi_string_alloc();
@@ -873,6 +910,15 @@ static void config_load(App* app) {
                 if(prune_days[i] == days) app->prune = i;
             }
         }
+        flipper_format_rewind(file);
+        uint32_t ppm = 0;
+        if(flipper_format_read_uint32(file, CONFIG_ALERT, &ppm, 1) && ppm >= CO2_ALERT_MIN &&
+           ppm <= CO2_ALERT_MAX) {
+            app->co2_alert = ppm;
+        }
+        flipper_format_rewind(file);
+        bool beep = true;
+        if(flipper_format_read_bool(file, CONFIG_BEEP, &beep, 1)) app->co2_beep = beep;
     }
     furi_string_free(text);
     flipper_format_free(file);
@@ -883,12 +929,15 @@ static bool config_save(const App* app) {
     Storage* storage = furi_record_open(RECORD_STORAGE);
     FlipperFormat* file = flipper_format_file_alloc(storage);
     uint32_t days = prune_days[app->prune];
+    uint32_t ppm = app->co2_alert;
     bool ok =
         flipper_format_file_open_always(file, CONFIG_PATH) &&
         flipper_format_write_header_cstr(file, CONFIG_TYPE, CONFIG_VERSION) &&
         flipper_format_write_string_cstr(file, CONFIG_TEMP, app->fahrenheit ? "F" : "C") &&
         flipper_format_write_string_cstr(file, CONFIG_REGION, app->region_us ? "US" : "EU") &&
-        flipper_format_write_uint32(file, CONFIG_PRUNE, &days, 1);
+        flipper_format_write_uint32(file, CONFIG_PRUNE, &days, 1) &&
+        flipper_format_write_uint32(file, CONFIG_ALERT, &ppm, 1) &&
+        flipper_format_write_bool(file, CONFIG_BEEP, &app->co2_beep, 1);
     flipper_format_free(file);
     furi_record_close(RECORD_STORAGE);
     return ok;
@@ -898,6 +947,26 @@ static void config_temp_changed(VariableItem* item) {
     App* app = variable_item_get_context(item);
     app->fahrenheit = variable_item_get_current_value_index(item) == 1;
     variable_item_set_current_value_text(item, app->fahrenheit ? "F" : "C");
+    if(!config_save(app)) notification_message(app->notifications, &sequence_error);
+}
+
+static void config_show_alert(VariableItem* item, uint16_t ppm) {
+    char text[8];
+    snprintf(text, sizeof(text), "%u", ppm);
+    variable_item_set_current_value_text(item, text);
+}
+
+static void config_alert_changed(VariableItem* item) {
+    App* app = variable_item_get_context(item);
+    app->co2_alert = CO2_ALERT_MIN + variable_item_get_current_value_index(item) * CO2_ALERT_STEP;
+    config_show_alert(item, app->co2_alert);
+    if(!config_save(app)) notification_message(app->notifications, &sequence_error);
+}
+
+static void config_beep_changed(VariableItem* item) {
+    App* app = variable_item_get_context(item);
+    app->co2_beep = variable_item_get_current_value_index(item) == 1;
+    variable_item_set_current_value_text(item, app->co2_beep ? "On" : "Off");
     if(!config_save(app)) notification_message(app->notifications, &sequence_error);
 }
 
@@ -1475,6 +1544,17 @@ static VariableItemList* config_list_alloc(App* app) {
     variable_item_set_current_value_index(item, app->region_us ? 1 : 0);
     variable_item_set_current_value_text(item, app->region_us ? "US 916" : "EU 868");
     app->config_module = variable_item_list_add(list, "CO2 calib.", 1, config_module_changed, app);
+    item = variable_item_list_add(
+        list,
+        "CO2 alert ppm",
+        (CO2_ALERT_MAX - CO2_ALERT_MIN) / CO2_ALERT_STEP + 1,
+        config_alert_changed,
+        app);
+    variable_item_set_current_value_index(item, (app->co2_alert - CO2_ALERT_MIN) / CO2_ALERT_STEP);
+    config_show_alert(item, app->co2_alert);
+    item = variable_item_list_add(list, "CO2 beep", 2, config_beep_changed, app);
+    variable_item_set_current_value_index(item, app->co2_beep ? 1 : 0);
+    variable_item_set_current_value_text(item, app->co2_beep ? "On" : "Off");
     app->config_prune =
         variable_item_list_add(list, "Delete after", PRUNE_COUNT, prune_changed, app);
     prune_reset(app);
@@ -1600,6 +1680,28 @@ static bool apply_frame(App* app, const RxFrame* frame) {
     return is_new;
 }
 
+/* The system volume applies. */
+static const NotificationSequence sequence_co2_beep = {
+    &message_note_c7,
+    &message_delay_100,
+    &message_sound_off,
+    NULL,
+};
+
+/* Called for each CO2 frame: beeps if the level is high. */
+static void co2_alarm(App* app, uint32_t id) {
+    uint16_t ppm = 0;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        const Sensor* sensor = &app->sensors[i];
+        if(sensor->data.id == id && co2_is_high(app, sensor)) ppm = sensor->co2_ppm;
+    }
+    furi_mutex_release(app->mutex);
+    if(!ppm || !app->co2_beep) return;
+    FURI_LOG_I(TAG, "%08lX high CO2: %u ppm, beep", (unsigned long)id, ppm);
+    notification_message(app->notifications, &sequence_co2_beep);
+}
+
 /* Append a full or undocumented frame to today's CSV file.  The file is closed
  * after every line, so that nothing is lost when the app or the power goes. */
 static void csv_append(App* app, const RxFrame* frame) {
@@ -1678,7 +1780,10 @@ static bool custom_event_callback(void* context, uint32_t event) {
             snprintf(&hex[i * 2], 3, "%02X", frame.reading.raw[i]);
         }
         FURI_LOG_I(TAG, "raw %s", hex);
-        if(frame.reading.fields & NetatmoFieldCo2) calibrate_auto(app, frame.reading.id);
+        if(frame.reading.fields & NetatmoFieldCo2) {
+            calibrate_auto(app, frame.reading.id);
+            co2_alarm(app, frame.reading.id);
+        }
         csv_append(app, &frame);
     }
     return true;

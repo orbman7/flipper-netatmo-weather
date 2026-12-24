@@ -84,6 +84,12 @@ once in `/ext/apps_data/netatmo_weather/config.txt` and read when the app starts
 - *Temperature*: °C (default) or °F on the screen. The CSV files always use °C.
 - *Frequency*: `EU 868` (default, 868.95 MHz) or `US 916` (916.0 MHz).
 - *CO2 calib.*: see [CO2 calibration](#co2-calibration).
+- *CO2 alert ppm*: 800 to 3000 ppm, default 1600. The app shows a CO2 value in
+  inverse colours when it reaches this level, in the list (press Right for CO2)
+  and on the detail page. Only calibrated modules have a ppm value.
+- *CO2 beep*: `On` (default) or `Off`. A short beep for each received CO2 value
+  at or above the alert level, which is every few minutes per module. It follows
+  the Flipper's volume setting. The app must be open.
 - *Delete after*: `Never` (default), 7, 30, 90 or 180 days. Press OK on a value
   marked with `?` to set it. The app shows how many CSV files and CO2
   calibrations are older, and *Delete* removes them for good, now and each time

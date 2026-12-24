@@ -18,3 +18,4 @@ v1.0:
 - A CO2 calibration can be deleted in Config.
 - CO2 calibrations without a date, from older versions, get the current date at the start.
 - Highlights CO2 values from 1600 ppm on and beeps when one is received. The level and the beep can be changed in Config.
+- Left opens Config only from the first list reading. From the others it goes back one reading.

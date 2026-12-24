@@ -2012,6 +2012,16 @@ static void cycle_list_reading(App* app) {
     furi_mutex_release(app->mutex);
 }
 
+/* One step back towards the first reading.  False if the list already shows it, or
+ * if it is empty and looks the same for all of them. */
+static bool previous_list_reading(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    bool moved = app->list_reading > 0 && app->sensor_count > 0;
+    if(moved) app->list_reading--;
+    furi_mutex_release(app->mutex);
+    return moved;
+}
+
 static bool main_input_callback(InputEvent* event, void* context) {
     App* app = context;
 
@@ -2034,8 +2044,10 @@ static bool main_input_callback(InputEvent* event, void* context) {
             refresh_view(app->view_main);
             return true;
         case InputKeyLeft:
-            /* Only a new press: the same key also changes values in there. */
-            if(event->type == InputTypeShort) {
+            if(previous_list_reading(app)) {
+                refresh_view(app->view_main);
+            } else if(event->type == InputTypeShort) {
+                /* Only a new press: the same key also changes values in there. */
                 config_open(app);
             }
             return true;

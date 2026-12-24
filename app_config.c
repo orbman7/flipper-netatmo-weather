@@ -266,7 +266,7 @@ VariableItemList* config_list_alloc(App* app) {
     variable_item_set_current_value_index(item, app->co2_beep ? 1 : 0);
     variable_item_set_current_value_text(item, app->co2_beep ? "On" : "Off");
     app->config_prune =
-        variable_item_list_add(list, "Delete after", PRUNE_COUNT, prune_changed, app);
+        variable_item_list_add(list, "Purge after", PRUNE_COUNT, prune_changed, app);
     prune_reset(app);
     item = variable_item_list_add(list, "History report", 1, NULL, app);
     variable_item_set_current_value_text(item, "OK");

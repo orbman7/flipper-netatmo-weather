@@ -60,7 +60,7 @@ for 5 minutes move below the active ones. Frames with impossible values are igno
 - **CO2 alert ppm**: CO2 values from this level on (default 1600) are highlighted.
 - **CO2 beep**: beeps for each received value at or above that level.
 - **History report**: see [Trends and history](#trends-and-history).
-- **Delete after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or
+- **Purge after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or
   180 days for good, now and at each start. Off by default; press OK to confirm a
   new value.
 - **Delete history**: deletes all CSV files and CO2 calibrations at once, after a

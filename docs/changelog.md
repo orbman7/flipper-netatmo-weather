@@ -10,3 +10,5 @@ v1.0:
 - When the list is full, a new device replaces the one not heard for longest (idea from Bresser Weather).
 - Ignores frames with impossible values, such as a battery at 49 V: they are noise.
 - Shows a tiny circle next to a device ID for 1.5 seconds after each frame from it, or a radio symbol for 2 seconds after a long frame.
+- Adds a Config screen (Left in the list) to show temperatures in °F. The setting is saved.
+- Adds an experimental setting for the US frequency, 916.0 MHz. It has not been tested with a US station.

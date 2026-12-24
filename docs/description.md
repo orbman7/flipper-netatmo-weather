@@ -8,7 +8,8 @@ Netatmo Weather is an unofficial, passive 868.95 MHz receiver for the radio modu
 - Base station: its ID and the modules it polls.
 - Other modules are listed with their raw data.
 - Full readings are saved to the SD card as CSV, one file per day.
-- Use Up and Down to select a device and Left and Right to cycle list readings.
+- Use Up and Down to select a device and Right to cycle list readings.
+- Press Left for the Config screen: °C or °F, and the EU or US frequency (916.0 MHz, experimental and untested).
 - Press OK for details, or Back to return or exit.
 - Hold OK on the list to clear it, or on the detail page to forget one device.
 

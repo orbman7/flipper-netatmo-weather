@@ -113,6 +113,8 @@ uint8_t netatmo_co2_cal_parse(const char* text, NetatmoCo2Cal* cals, uint8_t max
 
 uint16_t netatmo_crc16(const uint8_t* data, size_t size);
 
+float netatmo_fahrenheit(float celsius);
+
 /* Decode one byte-aligned frame that starts at the LEN byte.  Returns false if
  * the CRC is wrong or a value is impossible, e.g. a battery at 49 V. */
 bool netatmo_decode_frame(const uint8_t* frame, size_t size, NetatmoReading* out);

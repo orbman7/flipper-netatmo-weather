@@ -44,7 +44,8 @@ have to find the right bit rate.
 | Control | Action |
 | --- | --- |
 | Up/Down | Select a device |
-| Left/Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`link`) |
+| Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`link`) |
+| Left (list) | Open the Config screen |
 | OK / Back | Open details / go back or exit |
 | Hold Right (indoor details) | Calibrate CO2 to fresh air |
 | Hold OK (list / details) | Clear all / forget the selected device |
@@ -75,6 +76,23 @@ full reading yet, `?` undocumented frame. `!` means the shown reading is over 10
 minutes old, even if the module still checks in. The detail page shows the age of
 the last full reading at the top and that of the CO2 value next to it. Its last
 line starts with the station's sync word.
+
+### Config
+
+Change a setting with Left/Right; Back returns to the list. Settings are saved at
+once in `/ext/apps_data/netatmo_weather/config.txt` and read when the app starts.
+
+- *Temperature*: °C (default) or °F on the screen. The CSV files always use °C.
+- *Frequency*: `EU 868` (default, 868.95 MHz) or `US 916` (916.0 MHz).
+
+**`US 916` is experimental and has never received a real US station.** The
+frequency comes from US filings: the
+[weather station's grant](https://fccid.io/N3A-NWS02IN) covers 916.0-916.9 MHz,
+and the [newer outdoor module's report](https://fcc.report/FCC-ID/N3A-NWS03OUT)
+names 916.0 MHz for operation and 916.8 MHz for pairing. Bit rate, deviation and
+frame format are assumed to be the same as in Europe. The wind and rain gauges
+are approved for 916-922 MHz, so they may use other channels. Reports from US
+owners are welcome.
 
 ### Saved readings
 
@@ -158,7 +176,8 @@ encryption. Offsets below count from the LEN byte.
 * **Base with one module.** It would send a request as long as a status frame.
   The app tells them apart by the first ID byte (`00` base, `01` module), which
   is inferred from the few published IDs.
-* **915 MHz models** (North America) are not supported.
+* **US models** use 916.0 MHz according to US filings. Support for them is
+  experimental and untested, see [Config](#config).
 
 ## Receiver design
 

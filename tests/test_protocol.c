@@ -138,8 +138,19 @@ static void test_impossible_values(const uint8_t* co2, size_t co2_size) {
     assert(decode_with(status, sizeof(status), 6, NETATMO_NO_SIGNAL, false));
 }
 
+static void test_fahrenheit(void) {
+    assert(fabsf(netatmo_fahrenheit(0.0f) - 32.0f) < 0.01f);
+    assert(fabsf(netatmo_fahrenheit(-40.0f) + 40.0f) < 0.01f);
+    assert(fabsf(netatmo_fahrenheit(90.0f) - 194.0f) < 0.01f);
+    char text[8];
+    snprintf(text, sizeof(text), "%.1f", (double)netatmo_fahrenheit(-17.8f));
+    assert(strcmp(text, "0.0") == 0); /* not "-0.0" */
+}
+
 int main(void) {
     NetatmoReading r;
+
+    test_fahrenheit();
 
     assert(netatmo_decode_frame(outdoor, sizeof(outdoor), &r));
     assert(r.kind == NetatmoKindOutdoor && r.id == 0x015a9102);

@@ -62,6 +62,12 @@ static float atan2_deg(float y, float x) {
     return y < 0.0f ? -a : a;
 }
 
+float netatmo_fahrenheit(float celsius) {
+    float value = celsius * 1.8f + 32.0f;
+    /* -17.8 C is -0.04 F, which would be printed as "-0.0" */
+    return (value > -0.05f && value < 0.0f) ? 0.0f : value;
+}
+
 /* Noise passes the 16-bit CRC now and then.  These limits are far outside what
  * four batteries can deliver, so they only stop frames that cannot be real. */
 static bool battery_plausible(uint16_t mv) {

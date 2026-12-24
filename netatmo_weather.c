@@ -10,6 +10,8 @@
 #include <gui/gui.h>
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
+#include <gui/modules/variable_item_list.h>
+#include <flipper_format/flipper_format.h>
 #include <notification/notification.h>
 #include <notification/notification_messages.h>
 #include <storage/storage.h>
@@ -25,6 +27,12 @@
 #define CO2_CAL_MAX  8
 #define CO2_CAL_PATH APP_DATA_PATH("co2.txt")
 
+#define CONFIG_PATH    APP_DATA_PATH("config.txt")
+#define CONFIG_TYPE    "Netatmo Weather config"
+#define CONFIG_VERSION 1
+#define CONFIG_TEMP    "Temperature"
+#define CONFIG_REGION  "Region"
+
 #define SENSOR_MAX    24 /* a few stations with their modules */
 #define STALE_MS      (10 * 60 * 1000)
 #define REFRESH_MS    500
@@ -35,7 +43,10 @@
 #define HEARD_LONG_MS (2000 - REFRESH_MS / 2)
 #define EVENT_FRAME   1
 
-#define NETATMO_FREQUENCY 868950000u
+#define FREQUENCY_EU 868950000u
+/* Experimental, never tried with a US station.  The FCC filings give 916.0 to
+ * 916.9 MHz: 916.0 for normal operation and 916.8 for pairing. */
+#define FREQUENCY_US 916000000u
 
 /* Modules talk every ~6 s, and send full readings about every 50 s. */
 #define RATE_DWELL_MS   15000 /* nothing heard: try the next bit rate */
@@ -47,6 +58,7 @@
 typedef enum {
     ViewIdMain,
     ViewIdDetail,
+    ViewIdConfig,
 } ViewId;
 
 typedef enum {
@@ -80,6 +92,7 @@ typedef struct {
     ViewDispatcher* dispatcher;
     View* view_main;
     View* view_detail;
+    VariableItemList* config_list;
     NotificationApp* notifications;
 
     FuriMutex* mutex;
@@ -113,6 +126,10 @@ typedef struct {
     NetatmoCo2Cal co2_cal[CO2_CAL_MAX];
     uint8_t co2_cal_count;
 
+    volatile bool region_us;
+    volatile bool retune; /* tells the receiver thread that the region changed */
+    volatile bool fahrenheit; /* on the screen only, the CSV keeps Celsius */
+
     uint32_t csv_rows; /* written since the app started */
     bool csv_failed; /* last write did not work, e.g. no SD card */
 } App;
@@ -124,19 +141,20 @@ typedef struct {
  * without losing (100.4k) or gaining (101.4k) a bit.  The others are the
  * published figures, which disagree with each other: rtl_433's notes say 97.6,
  * its code samples at 117.6, and an IQ measurement of another station gave 100.
+ * The US version is assumed to differ in frequency only.
  */
 typedef struct {
     const char* name;
-    uint32_t frequency;
+    uint32_t offset; /* Hz above the published frequency */
     uint8_t mdmcfg4; /* RX filter 270 kHz | DRATE_E */
     uint8_t mdmcfg3; /* DRATE_M */
 } BitRate;
 
 static const BitRate bit_rates[] = {
-    {"100.8k", 868990000u, 0x6B, 0xFC},
-    {"100.0k", 868950000u, 0x6B, 0xF8},
-    {"117.6k", 868950000u, 0x6C, 0x29},
-    {"97.6k", 868950000u, 0x6B, 0xEC},
+    {"100.8k", 40000, 0x6B, 0xFC},
+    {"100.0k", 0, 0x6B, 0xF8},
+    {"117.6k", 0, 0x6C, 0x29},
+    {"97.6k", 0, 0x6B, 0xEC},
 };
 #define BIT_RATE_COUNT (sizeof(bit_rates) / sizeof(bit_rates[0]))
 
@@ -267,11 +285,18 @@ static void format_db(int value, char* out, size_t size) {
     }
 }
 
-static void format_temp_hum(const NetatmoReading* data, char* out, size_t size) {
-    char temp[8] = "--.-C";
+static void format_temp(const NetatmoReading* data, bool fahrenheit, char* out, size_t size) {
+    float value = fahrenheit ? netatmo_fahrenheit(data->temp_c) : data->temp_c;
+    snprintf(out, size, "%.1f%c", (double)value, fahrenheit ? 'F' : 'C');
+}
+
+static void format_temp_hum(const NetatmoReading* data, bool fahrenheit, char* out, size_t size) {
+    char temp[10];
     char hum[8] = "--%";
     if(data->fields & NetatmoFieldTemp) {
-        snprintf(temp, sizeof(temp), "%.1fC", (double)data->temp_c);
+        format_temp(data, fahrenheit, temp, sizeof(temp));
+    } else {
+        snprintf(temp, sizeof(temp), "--.-%c", fahrenheit ? 'F' : 'C');
     }
     if(data->fields & NetatmoFieldHumidity) {
         snprintf(hum, sizeof(hum), "%u%%", data->humidity);
@@ -279,7 +304,8 @@ static void format_temp_hum(const NetatmoReading* data, char* out, size_t size) 
     snprintf(out, size, "%s %s", temp, hum);
 }
 
-static void format_list_value(const Sensor* sensor, uint8_t mode, char* out, size_t size) {
+static void
+    format_list_value(const Sensor* sensor, uint8_t mode, bool fahrenheit, char* out, size_t size) {
     const NetatmoReading* data = &sensor->data;
     char text[12];
 
@@ -313,7 +339,7 @@ static void format_list_value(const Sensor* sensor, uint8_t mode, char* out, siz
         break;
     default:
         if(data->kind == NetatmoKindOutdoor || data->kind == NetatmoKindIndoor) {
-            format_temp_hum(data, out, size);
+            format_temp_hum(data, fahrenheit, out, size);
         } else if(data->fields & NetatmoFieldWind) {
             snprintf(
                 out,
@@ -342,11 +368,12 @@ static void draw_sensor_row(
     const Sensor* sensor,
     uint8_t y,
     bool selected,
-    uint8_t reading_mode) {
+    uint8_t reading_mode,
+    bool fahrenheit) {
     char value[24];
     char id[10];
 
-    format_list_value(sensor, reading_mode, value, sizeof(value));
+    format_list_value(sensor, reading_mode, fahrenheit, value, sizeof(value));
     int pad = 11 - (int)strlen(value); /* free character cells before the value */
     if(pad < 0) pad = 0;
     snprintf(
@@ -379,7 +406,7 @@ static void draw_sensor_row(
     if(space) {
         canvas_draw_str(canvas, value_x + (space + 1 - value) * 6, text_y, space + 1);
         *space = '\0';
-        value_x += pad ? 2 : 4;
+        value_x += pad ? 2 : (percent ? 5 : 4);
     }
     canvas_draw_str(canvas, value_x, text_y, value);
 
@@ -426,7 +453,7 @@ static void draw_main(Canvas* canvas, void* context) {
 
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
-    const char* title = "Netatmo 868.9";
+    const char* title = app->region_us ? "Netatmo 916.0" : "Netatmo 868.9";
     char status[24];
     if(!radio_ok) {
         snprintf(status, sizeof(status), "radio error");
@@ -472,7 +499,12 @@ static void draw_main(Canvas* canvas, void* context) {
                 (long)app->last_rssi_dbm);
             canvas_draw_str_aligned(canvas, 64, 35, AlignCenter, AlignBottom, rssi_line);
             canvas_draw_str_aligned(
-                canvas, 64, 46, AlignCenter, AlignBottom, "Outdoor, indoor, wind");
+                canvas,
+                64,
+                46,
+                AlignCenter,
+                AlignBottom,
+                app->region_us ? "US band: experimental" : "Outdoor, indoor, wind");
         } else {
             canvas_draw_str_aligned(canvas, 64, 36, AlignCenter, AlignBottom, "Radio init failed");
         }
@@ -490,7 +522,12 @@ static void draw_main(Canvas* canvas, void* context) {
             if(index >= count) break;
             if(!app->sensors[index].used) continue;
             draw_sensor_row(
-                canvas, &app->sensors[index], 20 + row * 10, index == selected, list_reading);
+                canvas,
+                &app->sensors[index],
+                20 + row * 10,
+                index == selected,
+                list_reading,
+                app->fahrenheit);
         }
     }
 
@@ -673,7 +710,7 @@ static void draw_detail(Canvas* canvas, void* context) {
 
     switch(data->kind) {
     case NetatmoKindIndoor:
-        format_temp_hum(data, value, sizeof(value));
+        format_temp_hum(data, app->fahrenheit, value, sizeof(value));
         snprintf(line, sizeof(line), "Room: %s", value);
         canvas_draw_str(canvas, 2, 22, line);
         format_age(furi_get_tick() - sensor.last_co2, age, sizeof(age));
@@ -688,7 +725,8 @@ static void draw_detail(Canvas* canvas, void* context) {
         break;
     case NetatmoKindOutdoor:
         if(data->fields & NetatmoFieldTemp) {
-            snprintf(line, sizeof(line), "Temp: %.1fC", (double)data->temp_c);
+            format_temp(data, app->fahrenheit, value, sizeof(value));
+            snprintf(line, sizeof(line), "Temp: %s", value);
         } else {
             snprintf(line, sizeof(line), "Temp: --");
         }
@@ -775,6 +813,74 @@ static void draw_detail(Canvas* canvas, void* context) {
         snprintf(line, sizeof(line), "%04X #%lu", data->sync, (unsigned long)sensor.frames);
     }
     canvas_draw_str(canvas, 2, 61, line);
+}
+
+/* --- Configuration ------------------------------------------------------ */
+
+/* A missing or damaged file leaves the defaults. */
+static void config_load(App* app) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    FlipperFormat* file = flipper_format_file_alloc(storage);
+    FuriString* text = furi_string_alloc();
+    uint32_t version = 0;
+    if(flipper_format_file_open_existing(file, CONFIG_PATH) &&
+       flipper_format_read_header(file, text, &version) &&
+       furi_string_equal_str(text, CONFIG_TYPE) && version == CONFIG_VERSION) {
+        if(flipper_format_read_string(file, CONFIG_TEMP, text)) {
+            app->fahrenheit = furi_string_equal_str(text, "F");
+        }
+        flipper_format_rewind(file);
+        if(flipper_format_read_string(file, CONFIG_REGION, text)) {
+            app->region_us = furi_string_equal_str(text, "US");
+        }
+    }
+    furi_string_free(text);
+    flipper_format_free(file);
+    furi_record_close(RECORD_STORAGE);
+}
+
+static bool config_save(const App* app) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    FlipperFormat* file = flipper_format_file_alloc(storage);
+    bool ok = flipper_format_file_open_always(file, CONFIG_PATH) &&
+              flipper_format_write_header_cstr(file, CONFIG_TYPE, CONFIG_VERSION) &&
+              flipper_format_write_string_cstr(file, CONFIG_TEMP, app->fahrenheit ? "F" : "C") &&
+              flipper_format_write_string_cstr(file, CONFIG_REGION, app->region_us ? "US" : "EU");
+    flipper_format_free(file);
+    furi_record_close(RECORD_STORAGE);
+    return ok;
+}
+
+static void config_temp_changed(VariableItem* item) {
+    App* app = variable_item_get_context(item);
+    app->fahrenheit = variable_item_get_current_value_index(item) == 1;
+    variable_item_set_current_value_text(item, app->fahrenheit ? "F" : "C");
+    if(!config_save(app)) notification_message(app->notifications, &sequence_error);
+}
+
+static void config_region_changed(VariableItem* item) {
+    App* app = variable_item_get_context(item);
+    app->region_us = variable_item_get_current_value_index(item) == 1;
+    app->retune = true;
+    variable_item_set_current_value_text(item, app->region_us ? "US 916" : "EU 868");
+    if(!config_save(app)) notification_message(app->notifications, &sequence_error);
+}
+
+static uint32_t config_back(void* context) {
+    UNUSED(context);
+    return ViewIdMain;
+}
+
+static VariableItemList* config_list_alloc(App* app) {
+    VariableItemList* list = variable_item_list_alloc();
+    VariableItem* item = variable_item_list_add(list, "Temperature", 2, config_temp_changed, app);
+    variable_item_set_current_value_index(item, app->fahrenheit ? 1 : 0);
+    variable_item_set_current_value_text(item, app->fahrenheit ? "F" : "C");
+    item = variable_item_list_add(list, "Frequency", 2, config_region_changed, app);
+    variable_item_set_current_value_index(item, app->region_us ? 1 : 0);
+    variable_item_set_current_value_text(item, app->region_us ? "US 916" : "EU 868");
+    view_set_previous_callback(variable_item_list_get_view(list), config_back);
+    return list;
 }
 
 /* --- CO2 calibration ---------------------------------------------------- */
@@ -1109,6 +1215,10 @@ static void radio_restart_rx(App* app) {
     furi_hal_subghz_rx();
 }
 
+static uint32_t region_frequency(const App* app) {
+    return app->region_us ? FREQUENCY_US : FREQUENCY_EU;
+}
+
 static void radio_configure(App* app, uint8_t rate) {
     uint8_t preset[sizeof(netatmo_radio_preset)];
     memcpy(preset, netatmo_radio_preset, sizeof(preset));
@@ -1117,7 +1227,9 @@ static void radio_configure(App* app, uint8_t rate) {
 
     /* Resets the chip first, so any previous state (even sleep) is fine. */
     furi_hal_subghz_load_custom_preset(preset);
-    furi_hal_subghz_set_frequency_and_path(bit_rates[rate].frequency);
+    uint32_t frequency = region_frequency(app) + bit_rates[rate].offset;
+    furi_hal_subghz_set_frequency_and_path(frequency);
+    FURI_LOG_I(TAG, "tuned to %lu Hz, %sbit/s", (unsigned long)frequency, bit_rates[rate].name);
     app->rate = rate;
     radio_restart_rx(app);
 }
@@ -1187,8 +1299,10 @@ static int32_t rx_thread_callback(void* context) {
         app->got_frame = false;
         app->got_full_frame = false;
 
-        if(now - rate_timer > dwell) {
-            radio_configure(app, (app->rate + 1) % BIT_RATE_COUNT);
+        bool retune = app->retune;
+        if(retune || now - rate_timer > dwell) {
+            app->retune = false;
+            radio_configure(app, retune ? 0 : (app->rate + 1) % BIT_RATE_COUNT);
             dwell = RATE_DWELL_MS;
             rate_timer = now;
             last_data = now;
@@ -1210,8 +1324,9 @@ static void refresh_timer_callback(void* context) {
 }
 
 static void radio_start(App* app) {
-    if(!furi_hal_subghz_is_frequency_valid(NETATMO_FREQUENCY)) {
-        FURI_LOG_E(TAG, "Frequency %lu is not valid", (unsigned long)NETATMO_FREQUENCY);
+    if(!furi_hal_subghz_is_frequency_valid(FREQUENCY_EU) ||
+       !furi_hal_subghz_is_frequency_valid(FREQUENCY_US)) {
+        FURI_LOG_E(TAG, "Frequency not supported by this firmware");
         app->radio_ok = false;
         return;
     }
@@ -1274,11 +1389,9 @@ static void select_next(App* app) {
     furi_mutex_release(app->mutex);
 }
 
-static void cycle_list_reading(App* app, int8_t delta) {
+static void cycle_list_reading(App* app) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    int next = (int)app->list_reading + delta;
-    if(next < 0) next += ListReadingCount;
-    app->list_reading = (uint8_t)(next % ListReadingCount);
+    app->list_reading = (app->list_reading + 1) % ListReadingCount;
     furi_mutex_release(app->mutex);
 }
 
@@ -1304,11 +1417,13 @@ static bool main_input_callback(InputEvent* event, void* context) {
             refresh_view(app->view_main);
             return true;
         case InputKeyLeft:
-            cycle_list_reading(app, -1);
-            refresh_view(app->view_main);
+            /* Only a new press: the same key also changes values in there. */
+            if(event->type == InputTypeShort) {
+                view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
+            }
             return true;
         case InputKeyRight:
-            cycle_list_reading(app, 1);
+            cycle_list_reading(app);
             refresh_view(app->view_main);
             return true;
         case InputKeyOk: {
@@ -1404,11 +1519,16 @@ static App* app_alloc(void) {
     app->view_main = create_view(app, draw_main, main_input_callback);
     app->view_detail = create_view(app, draw_detail, detail_input_callback);
 
+    config_load(app);
+    app->config_list = config_list_alloc(app);
+
     app->dispatcher = view_dispatcher_alloc();
     view_dispatcher_set_event_callback_context(app->dispatcher, app);
     view_dispatcher_set_custom_event_callback(app->dispatcher, custom_event_callback);
     view_dispatcher_add_view(app->dispatcher, ViewIdMain, app->view_main);
     view_dispatcher_add_view(app->dispatcher, ViewIdDetail, app->view_detail);
+    view_dispatcher_add_view(
+        app->dispatcher, ViewIdConfig, variable_item_list_get_view(app->config_list));
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
     /* Bring the radio up *before* the main view is shown: radio_start() takes
@@ -1433,8 +1553,10 @@ static void app_free(App* app) {
 
     view_dispatcher_remove_view(app->dispatcher, ViewIdMain);
     view_dispatcher_remove_view(app->dispatcher, ViewIdDetail);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdConfig);
     view_free(app->view_main);
     view_free(app->view_detail);
+    variable_item_list_free(app->config_list);
     view_dispatcher_free(app->dispatcher);
 
     furi_record_close(RECORD_GUI);

@@ -159,6 +159,13 @@ void netatmo_record_calibrate(NetatmoRecord* record, const NetatmoCo2Cal* cals, 
     }
 }
 
+void netatmo_fresh_air_add(NetatmoFreshAir* search, const NetatmoRecord* record) {
+    if(record->id != search->id || !record->co2_raw) return;
+    uint32_t both = record->co2_raw < search->previous ? record->co2_raw : search->previous;
+    if(both > search->raw) search->raw = both;
+    search->previous = record->co2_raw;
+}
+
 void netatmo_lines_feed(
     NetatmoLines* lines,
     const char* data,

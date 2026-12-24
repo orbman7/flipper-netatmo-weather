@@ -39,6 +39,17 @@ bool netatmo_record_parse(const char* line, NetatmoRecord* record);
  * a new calibration can be compared.  Without one, the saved ppm stays. */
 void netatmo_record_calibrate(NetatmoRecord* record, const NetatmoCo2Cal* cals, uint8_t count);
 
+/* Finds the lowest CO2 level of a module, i.e. the highest raw signal, that two
+ * readings in a row reached.  A single extreme value is ignored that way, while
+ * airing a room gives several low ones.  Start with only the ID set, and add the
+ * records in order of time. */
+typedef struct {
+    uint32_t id;
+    uint32_t previous;
+    uint32_t raw; /* result, 0 = none */
+} NetatmoFreshAir;
+void netatmo_fresh_air_add(NetatmoFreshAir* search, const NetatmoRecord* record);
+
 /* Splits a file that is read in pieces into lines. */
 typedef struct {
     char line[112]; /* longer lines are cut */

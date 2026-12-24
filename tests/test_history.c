@@ -210,6 +210,26 @@ int main(int argc, char** argv) {
     assert(netatmo_tenths_round(-4) == 0 && netatmo_tenths_round(-5) == -1);
     assert(netatmo_tenths_round(4) == 0 && netatmo_tenths_round(125) == 13);
 
+    /* Lowest CO2 level: one odd value does not count, also as the first or last one,
+     * and other modules and readings without CO2 do not matter. */
+    static const uint32_t raws[] = {190000, 146000, 0, 147000, 180000, 0, 146500, 149000, 148500};
+    NetatmoFreshAir air = {.id = 7};
+    memset(&r, 0, sizeof(r));
+    for(uint8_t i = 0; i < sizeof(raws) / sizeof(raws[0]); ++i) {
+        r.id = 7;
+        r.co2_raw = raws[i];
+        netatmo_fresh_air_add(&air, &r);
+        assert(i > 0 || !air.raw);
+        r.id = 8;
+        r.co2_raw = 170000;
+        netatmo_fresh_air_add(&air, &r);
+    }
+    assert(air.raw == 148500);
+    r.id = 7;
+    r.co2_raw = 199000;
+    netatmo_fresh_air_add(&air, &r);
+    assert(air.raw == 148500); /* the last one alone */
+
     /* Trend */
     static NetatmoTrend trend;
     netatmo_trend_init(&trend, 7, 1000, 3600);

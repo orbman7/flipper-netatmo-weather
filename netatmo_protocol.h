@@ -153,10 +153,6 @@ bool netatmo_csv_row(
     char* out,
     size_t size);
 
-/* Read the ID and the raw CO2 signal back from such a line.  Returns false if it
- * has none, like the header and most rows. */
-bool netatmo_csv_co2(const char* line, uint32_t* id, uint32_t* raw);
-
 /* The day of a CSV file from its name: "2026-12-24.csv" gives 20261224, any other
  * name 0. */
 uint32_t netatmo_csv_date(const char* name);

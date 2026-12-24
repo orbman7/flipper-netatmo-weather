@@ -263,13 +263,6 @@ int main(void) {
     assert(netatmo_csv_row(&r, "2026-12-23 17:45:02", 785, -84, row, sizeof(row)));
     assert(
         !strcmp(row, "2026-12-23 17:45:02,01123404,Indoor,19.0,53,785,146241,,,5087,-70,-84,\n"));
-    uint32_t csv_id = 0;
-    uint32_t csv_raw = 0;
-    assert(netatmo_csv_co2(row, &csv_id, &csv_raw) && csv_id == 0x01123404 && csv_raw == 146241);
-    assert(!netatmo_csv_co2(NETATMO_CSV_HEADER, &csv_id, &csv_raw));
-    assert(!netatmo_csv_co2("t,01123404,Indoor,19.0,53,,,,,5087,-70,-84,", &csv_id, &csv_raw));
-    assert(!netatmo_csv_co2("t,01123404,Indoor,19.0,53,785,146", &csv_id, &csv_raw)); /* cut */
-    assert(!netatmo_csv_co2("", &csv_id, &csv_raw));
     assert(netatmo_csv_date("2026-12-24.csv") == 20261224);
     const char* other[] = {
         "",

@@ -365,25 +365,6 @@ uint32_t netatmo_csv_date(const char* name) {
     return parse_date(&name);
 }
 
-bool netatmo_csv_co2(const char* line, uint32_t* id, uint32_t* raw) {
-    /* time,id,type,temperature_c,humidity_pct,co2_ppm,co2_raw,... */
-    const char* field = line;
-    for(uint8_t column = 1; column <= 6; ++column) {
-        field = strchr(field, ',');
-        if(!field) return false;
-        field++;
-        char* end;
-        if(column == 1) {
-            *id = (uint32_t)strtoul(field, &end, 16);
-            if(end != field + 8 || *end != ',') return false;
-        } else if(column == 6) {
-            *raw = (uint32_t)strtoul(field, &end, 10);
-            if(end == field || *end != ',') return false;
-        }
-    }
-    return *raw != 0;
-}
-
 void netatmo_stream_reset(NetatmoStream* stream) {
     memset(stream, 0, sizeof(*stream));
 }

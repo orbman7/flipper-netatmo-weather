@@ -26,3 +26,6 @@ v1.0:
 - The trends show a new reading within seconds, also for the longer times, and the same rounding in °F as the other screens.
 - An indoor module with nearly empty batteries is no longer shown as an outdoor module.
 - A line cut off by a power loss no longer spoils the next one.
+- Asks before closing the app, since that ends the recording.
+- A CO2 calibration ignores a single extreme value: two readings in a row must reach the level.
+- A power loss while saving no longer destroys the settings or the calibrations.

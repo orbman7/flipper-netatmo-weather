@@ -46,7 +46,7 @@ have to find the right bit rate.
 | Up/Down | Select a device |
 | Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`lnk`) |
 | Left (list) | Back to the previous reading; from the first one (temperature and humidity), open the [Config](#config) screen |
-| OK / Back | Open details / go back or exit |
+| OK / Back | Open details / go back; in the list, asks before closing the app |
 | Right / Left (details) | Open the [trends](#trends) of this device / go back |
 | OK (trends) | Switch between the last 1, 3, 6, 12 and 24 hours |
 | Hold OK (list / details) | Clear all / forget the selected device |
@@ -156,8 +156,9 @@ Until a module is calibrated, only its raw CO2 number is shown. Air the room
 well once while the app is open and saving readings. At any time in the next
 days, open Config, choose the module (the last six digits of its ID) under
 *CO2 calib.* with Left/Right and press OK. The app finds the lowest CO2 level in
-the CSV files of the last 7 days, or the current one if that is lower. *Set*
-takes it as fresh air (420 ppm). The date is saved and shown there the next time.
+the CSV files of the last 7 days that two readings in a row reached, so that a
+single odd value does no harm: air the room for at least 15 minutes. *Set* takes
+it as fresh air (420 ppm). The date is saved and shown there the next time.
 Repeat it now and then, since the sensors drift.
 
 Only a room with a reasonably low level can be calibrated. If the current
@@ -281,7 +282,15 @@ hex. `tests/record_co2.py` records them on a PC over USB.
 
 ```text
 application.fam       Flipper app manifest
-netatmo_weather.c     screens, device list, radio setup, CSV and calibration files
+netatmo_weather.c     start and end of the app, events
+app.h                 state of the app, functions shared by its parts
+app_screens.c         device list and detail page
+app_history.c         trends and history report
+app_config.c          Config screen, deleting old data
+app_calibration.c     CO2 calibration
+app_sensors.c         list of received devices
+app_storage.c         settings, calibration and CSV files
+app_radio.c           receiver
 netatmo_protocol.c/.h decoder, CO2 formula, CSV format (no Flipper dependencies)
 netatmo_history.c/.h  reads the CSV files back: statistics and trends (same)
 tests/                PC tests and the USB recorder

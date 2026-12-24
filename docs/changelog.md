@@ -14,3 +14,4 @@ v1.0:
 - Adds an experimental setting for the US frequency, 916.0 MHz. It has not been tested with a US station.
 - CO2 calibration moved to the Config screen. It now uses the lowest level in the CSV files of the last 7 days instead of the current one, refuses if that is not close to fresh air, and shows the date of the last calibration.
 - Repeats a CO2 calibration automatically once it is more than 7 days old, if the room was aired since.
+- Adds a setting to delete CSV files and CO2 calibrations older than 7, 30, 90 or 180 days, after a confirmation and at each start. Off by default.

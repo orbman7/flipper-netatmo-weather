@@ -270,6 +270,22 @@ int main(void) {
     assert(!netatmo_csv_co2("t,01123404,Indoor,19.0,53,,,,,5087,-70,-84,", &csv_id, &csv_raw));
     assert(!netatmo_csv_co2("t,01123404,Indoor,19.0,53,785,146", &csv_id, &csv_raw)); /* cut */
     assert(!netatmo_csv_co2("", &csv_id, &csv_raw));
+    assert(netatmo_csv_date("2026-12-24.csv") == 20261224);
+    const char* other[] = {
+        "",
+        "co2.txt",
+        "2026-12-24.csv.bak",
+        "2026-12-24.txt",
+        "a2026-12-24.csv",
+        "2026-13-24.csv",
+        "2026-12-00.csv",
+        "2026-1-024.csv",
+        " 026-12-24.csv",
+        "1999-12-24.csv",
+        "2026_12_24.csv",
+        "2026-12-24"};
+    for(size_t i = 0; i < sizeof(other) / sizeof(other[0]); ++i)
+        assert(netatmo_csv_date(other[i]) == 0);
     assert(netatmo_decode_frame(cold, sizeof(cold), &r));
     assert(netatmo_csv_row(&r, "t", 0, -90, row, sizeof(row)));
     assert(!strcmp(row, "t,015A9102,Outdoor,-5.3,88,,,,,6830,-83,-90,\n"));

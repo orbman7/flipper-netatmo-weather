@@ -83,6 +83,14 @@ once in `/ext/apps_data/netatmo_weather/config.txt` and read when the app starts
 
 - *Temperature*: °C (default) or °F on the screen. The CSV files always use °C.
 - *Frequency*: `EU 868` (default, 868.95 MHz) or `US 916` (916.0 MHz).
+- *CO2 calib.*: see [CO2 calibration](#co2-calibration).
+- *Delete after*: `Never` (default), 7, 30, 90 or 180 days. Press OK on a value
+  marked with `?` to set it. The app shows how many CSV files and CO2
+  calibrations are older, and *Delete* removes them for good, now and each time
+  the app starts. Files with other names and calibrations without a date are kept.
+  At the start, an old calibration is repeated instead of deleted if the room was
+  aired (see *Automatic recalibration*). Ages come from the Flipper's clock, so
+  make sure that it is right.
 
 **`US 916` is experimental and has never received a real US station.** The
 frequency comes from US filings: the

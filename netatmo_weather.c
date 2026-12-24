@@ -38,6 +38,7 @@
 #define CONFIG_VERSION 1
 #define CONFIG_TEMP    "Temperature"
 #define CONFIG_REGION  "Region"
+#define CONFIG_PRUNE   "Prune days"
 
 #define SENSOR_MAX    24 /* a few stations with their modules */
 #define STALE_MS      (10 * 60 * 1000)
@@ -66,12 +67,14 @@ typedef enum {
     ViewIdDetail,
     ViewIdConfig,
     ViewIdCalibrate,
+    ViewIdPrune,
 } ViewId;
 
 typedef enum {
     ConfigItemTemp,
     ConfigItemRegion,
     ConfigItemCalibrate,
+    ConfigItemPrune,
 } ConfigItem;
 
 typedef enum {
@@ -107,7 +110,9 @@ typedef struct {
     View* view_detail;
     VariableItemList* config_list;
     VariableItem* config_module; /* CO2 calibration: which module */
+    VariableItem* config_prune;
     DialogEx* calibrate_dialog;
+    DialogEx* prune_dialog;
     NotificationApp* notifications;
 
     FuriMutex* mutex;
@@ -145,6 +150,9 @@ typedef struct {
     NetatmoCo2Cal co2_new; /* waits for confirmation; raw 0 = nothing to set */
     char calibrate_header[16];
     char calibrate_text[96];
+    uint8_t prune; /* index in prune_days[] */
+    char prune_header[24];
+    char prune_text[96];
 
     volatile bool region_us;
     volatile bool retune; /* tells the receiver thread that the region changed */
@@ -153,6 +161,10 @@ typedef struct {
     uint32_t csv_rows; /* written since the app started */
     bool csv_failed; /* last write did not work, e.g. no SD card */
 } App;
+
+/* Data older than this is deleted; 0 = never. */
+static const uint8_t prune_days[] = {0, 7, 30, 90, 180};
+#define PRUNE_COUNT (sizeof(prune_days) / sizeof(prune_days[0]))
 
 /*
  * Radio settings to try, best first.  The first line was measured on a real
@@ -853,6 +865,13 @@ static void config_load(App* app) {
         if(flipper_format_read_string(file, CONFIG_REGION, text)) {
             app->region_us = furi_string_equal_str(text, "US");
         }
+        flipper_format_rewind(file);
+        uint32_t days = 0;
+        if(flipper_format_read_uint32(file, CONFIG_PRUNE, &days, 1)) {
+            for(uint8_t i = 0; i < PRUNE_COUNT; ++i) {
+                if(prune_days[i] == days) app->prune = i;
+            }
+        }
     }
     furi_string_free(text);
     flipper_format_free(file);
@@ -862,10 +881,13 @@ static void config_load(App* app) {
 static bool config_save(const App* app) {
     Storage* storage = furi_record_open(RECORD_STORAGE);
     FlipperFormat* file = flipper_format_file_alloc(storage);
-    bool ok = flipper_format_file_open_always(file, CONFIG_PATH) &&
-              flipper_format_write_header_cstr(file, CONFIG_TYPE, CONFIG_VERSION) &&
-              flipper_format_write_string_cstr(file, CONFIG_TEMP, app->fahrenheit ? "F" : "C") &&
-              flipper_format_write_string_cstr(file, CONFIG_REGION, app->region_us ? "US" : "EU");
+    uint32_t days = prune_days[app->prune];
+    bool ok =
+        flipper_format_file_open_always(file, CONFIG_PATH) &&
+        flipper_format_write_header_cstr(file, CONFIG_TYPE, CONFIG_VERSION) &&
+        flipper_format_write_string_cstr(file, CONFIG_TEMP, app->fahrenheit ? "F" : "C") &&
+        flipper_format_write_string_cstr(file, CONFIG_REGION, app->region_us ? "US" : "EU") &&
+        flipper_format_write_uint32(file, CONFIG_PRUNE, &days, 1);
     flipper_format_free(file);
     furi_record_close(RECORD_STORAGE);
     return ok;
@@ -1175,17 +1197,165 @@ static void calibrate_result(DialogExResult result, void* context) {
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
 }
 
-static uint32_t calibrate_back(void* context) {
+static uint32_t dialog_back(void* context) {
     UNUSED(context);
     return ViewIdConfig;
 }
 
-static DialogEx* calibrate_dialog_alloc(App* app) {
+static DialogEx* dialog_alloc(App* app, DialogExResultCallback callback) {
     DialogEx* dialog = dialog_ex_alloc();
     dialog_ex_set_context(dialog, app);
-    dialog_ex_set_result_callback(dialog, calibrate_result);
-    view_set_previous_callback(dialog_ex_get_view(dialog), calibrate_back);
+    dialog_ex_set_result_callback(dialog, callback);
+    view_set_previous_callback(dialog_ex_get_view(dialog), dialog_back);
     return dialog;
+}
+
+/* --- Deleting old data -------------------------------------------------- */
+
+/* False without a date, or if it is in the future: such data is kept. */
+static bool is_older(uint32_t date, uint8_t days) {
+    return date && date_to_days(date_today()) - date_to_days(date) > days;
+}
+
+/* CSV files older than this many days: count them, or delete them and return
+ * how many could not be deleted.  Other files are never touched. */
+static uint32_t prune_csv(uint8_t days, bool delete) {
+    uint32_t dates[16];
+    uint32_t total = 0;
+    uint32_t failed = 0;
+    uint8_t found;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* dir = storage_file_alloc(storage);
+    do {
+        /* Collected first: the folder must not change while it is read. */
+        found = 0;
+        if(storage_dir_open(dir, STORAGE_APP_DATA_PATH_PREFIX)) {
+            FileInfo info;
+            char name[32];
+            while((!delete || found < COUNT_OF(dates)) &&
+                  storage_dir_read(dir, &info, name, sizeof(name))) {
+                uint32_t date = netatmo_csv_date(name);
+                if(file_info_is_dir(&info) || !is_older(date, days)) continue;
+                if(delete) dates[found++] = date;
+                total++;
+            }
+        }
+        storage_dir_close(dir);
+        for(uint8_t i = 0; i < found; ++i) {
+            DateTime day = {
+                .year = dates[i] / 10000,
+                .month = dates[i] / 100 % 100,
+                .day = dates[i] % 100,
+            };
+            char path[48];
+            csv_path(&day, path, sizeof(path));
+            if(!storage_simply_remove(storage, path)) failed++;
+        }
+    } while(found == COUNT_OF(dates) && !failed);
+    storage_file_free(dir);
+    furi_record_close(RECORD_STORAGE);
+    return delete ? failed : total;
+}
+
+/* Delete everything older than the setting.  Calibrations without a date stay. */
+static bool prune_now(App* app) {
+    uint8_t days = prune_days[app->prune];
+    if(!days) return true;
+    bool ok = prune_csv(days, true) == 0;
+
+    uint8_t kept = 0;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    uint8_t count = app->co2_cal_count;
+    for(uint8_t i = 0; i < count; ++i) {
+        if(!is_older(app->co2_cal[i].date, days)) app->co2_cal[kept++] = app->co2_cal[i];
+    }
+    app->co2_cal_count = kept;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        update_co2(app, &app->sensors[i]);
+    }
+    furi_mutex_release(app->mutex);
+    if(kept != count && !co2_cal_save(app)) ok = false;
+    FURI_LOG_I(
+        TAG,
+        "older than %u days deleted, %u calibrations%s",
+        days,
+        count - kept,
+        ok ? "" : ", error");
+    return ok;
+}
+
+/* At the start of the app.  An old calibration first gets the chance to be
+ * repeated: with 7 days it would otherwise be deleted before that is due. */
+static void prune_at_start(App* app) {
+    uint8_t days = prune_days[app->prune];
+    if(!days) return;
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(is_older(app->co2_cal[i].date, days)) calibrate_auto(app, app->co2_cal[i].id);
+    }
+    if(!prune_now(app)) notification_message(app->notifications, &sequence_error);
+}
+
+/* A question mark means that the shown value is not set yet. */
+static void prune_show(App* app) {
+    uint8_t index = variable_item_get_current_value_index(app->config_prune);
+    char text[12] = "Never";
+    if(prune_days[index]) {
+        snprintf(text, sizeof(text), "%u d%s", prune_days[index], index == app->prune ? "" : "?");
+    }
+    variable_item_set_current_value_text(app->config_prune, text);
+}
+
+static void prune_reset(App* app) {
+    variable_item_set_current_value_index(app->config_prune, app->prune);
+    prune_show(app);
+}
+
+/* "Never" deletes nothing and is set at once.  The others wait for OK, since
+ * Left/Right passes through shorter times on the way to longer ones. */
+static void prune_changed(VariableItem* item) {
+    App* app = variable_item_get_context(item);
+    if(variable_item_get_current_value_index(item) == 0 && app->prune) {
+        app->prune = 0;
+        if(!config_save(app)) notification_message(app->notifications, &sequence_error);
+    }
+    prune_show(app);
+}
+
+static void prune_ask(App* app) {
+    uint8_t index = variable_item_get_current_value_index(app->config_prune);
+    if(index == app->prune) return;
+    uint8_t days = prune_days[index];
+    uint32_t files = prune_csv(days, false);
+    uint8_t cals = 0;
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(is_older(app->co2_cal[i].date, days)) cals++;
+    }
+    snprintf(app->prune_header, sizeof(app->prune_header), "Older than %u days", days);
+    snprintf(
+        app->prune_text,
+        sizeof(app->prune_text),
+        "CSV files: %lu\nCO2 calibrations: %u\nDelete now and at each start?",
+        (unsigned long)files,
+        cals);
+    dialog_ex_set_header(app->prune_dialog, app->prune_header, 64, 4, AlignCenter, AlignTop);
+    dialog_ex_set_text(app->prune_dialog, app->prune_text, 64, 33, AlignCenter, AlignCenter);
+    dialog_ex_set_left_button_text(app->prune_dialog, "Cancel");
+    dialog_ex_set_right_button_text(app->prune_dialog, "Delete");
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdPrune);
+}
+
+static void prune_result(DialogExResult result, void* context) {
+    App* app = context;
+    if(result == DialogExResultRight) {
+        app->prune = variable_item_get_current_value_index(app->config_prune);
+        bool ok = config_save(app);
+        if(!prune_now(app)) ok = false;
+        notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
+    } else if(result != DialogExResultLeft) {
+        return;
+    }
+    prune_reset(app);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
 }
 
 /* --- Config screen ------------------------------------------------------ */
@@ -1206,6 +1376,7 @@ static void config_module_changed(VariableItem* item) {
 
 static void config_enter(void* context, uint32_t index) {
     App* app = context;
+    if(index == ConfigItemPrune) prune_ask(app);
     if(index != ConfigItemCalibrate) return;
     if(app->indoor_count) {
         calibrate_ask(
@@ -1229,6 +1400,7 @@ static void config_open(App* app) {
     variable_item_set_values_count(app->config_module, app->indoor_count ? app->indoor_count : 1);
     variable_item_set_current_value_index(app->config_module, current);
     config_show_module(app);
+    prune_reset(app);
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
 }
 
@@ -1246,6 +1418,9 @@ static VariableItemList* config_list_alloc(App* app) {
     variable_item_set_current_value_index(item, app->region_us ? 1 : 0);
     variable_item_set_current_value_text(item, app->region_us ? "US 916" : "EU 868");
     app->config_module = variable_item_list_add(list, "CO2 calib.", 1, config_module_changed, app);
+    app->config_prune =
+        variable_item_list_add(list, "Delete after", PRUNE_COUNT, prune_changed, app);
+    prune_reset(app);
     variable_item_list_set_enter_callback(list, config_enter, app);
     view_set_previous_callback(variable_item_list_get_view(list), config_back);
     return list;
@@ -1792,7 +1967,8 @@ static App* app_alloc(void) {
 
     config_load(app);
     app->config_list = config_list_alloc(app);
-    app->calibrate_dialog = calibrate_dialog_alloc(app);
+    app->calibrate_dialog = dialog_alloc(app, calibrate_result);
+    app->prune_dialog = dialog_alloc(app, prune_result);
 
     app->dispatcher = view_dispatcher_alloc();
     view_dispatcher_set_event_callback_context(app->dispatcher, app);
@@ -1803,12 +1979,14 @@ static App* app_alloc(void) {
         app->dispatcher, ViewIdConfig, variable_item_list_get_view(app->config_list));
     view_dispatcher_add_view(
         app->dispatcher, ViewIdCalibrate, dialog_ex_get_view(app->calibrate_dialog));
+    view_dispatcher_add_view(app->dispatcher, ViewIdPrune, dialog_ex_get_view(app->prune_dialog));
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
     /* Bring the radio up *before* the main view is shown: radio_start() takes
      * tens of milliseconds and nothing repaints until the 500 ms timer tick,
      * so switching first paints "radio error" for about half a second. */
     co2_cal_load(app);
+    prune_at_start(app);
     radio_start(app);
 
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
@@ -1829,10 +2007,12 @@ static void app_free(App* app) {
     view_dispatcher_remove_view(app->dispatcher, ViewIdDetail);
     view_dispatcher_remove_view(app->dispatcher, ViewIdConfig);
     view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrate);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdPrune);
     view_free(app->view_main);
     view_free(app->view_detail);
     variable_item_list_free(app->config_list);
     dialog_ex_free(app->calibrate_dialog);
+    dialog_ex_free(app->prune_dialog);
     view_dispatcher_free(app->dispatcher);
 
     furi_record_close(RECORD_GUI);

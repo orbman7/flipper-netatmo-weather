@@ -348,6 +348,17 @@ uint8_t netatmo_co2_cal_parse(const char* text, NetatmoCo2Cal* cals, uint8_t max
     return count;
 }
 
+uint32_t netatmo_csv_date(const char* name) {
+    /* Strict, because files are deleted by this date. */
+    static const char pattern[] = "0000-00-00.csv";
+    if(strlen(name) != sizeof(pattern) - 1) return 0;
+    for(uint8_t i = 0; pattern[i]; ++i) {
+        bool digit = name[i] >= '0' && name[i] <= '9';
+        if(pattern[i] == '0' ? !digit : name[i] != pattern[i]) return 0;
+    }
+    return parse_date(&name);
+}
+
 bool netatmo_csv_co2(const char* line, uint32_t* id, uint32_t* raw) {
     /* time,id,type,temperature_c,humidity_pct,co2_ppm,co2_raw,... */
     const char* field = line;

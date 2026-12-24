@@ -44,7 +44,7 @@ have to find the right bit rate.
 | Control | Action |
 | --- | --- |
 | Up/Down | Select a device |
-| Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`link`) |
+| Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`lnk`) |
 | Left (list) | Back to the previous reading; from the first one (temperature and humidity), open the [Config](#config) screen |
 | OK / Back | Open details / go back or exit |
 | Hold OK (list / details) | Clear all / forget the selected device |

@@ -377,9 +377,9 @@ static void
     case ListReadingLink:
         if(data->fields & NetatmoFieldLink) {
             format_db(data->link_db, text, sizeof(text));
-            snprintf(out, size, "link %s", text);
+            snprintf(out, size, "lnk %s", text);
         } else {
-            snprintf(out, size, "link --");
+            snprintf(out, size, "lnk --");
         }
         break;
     default:

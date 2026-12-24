@@ -97,7 +97,6 @@ static const char* wind_dir_cardinal(float deg) {
 static void
     format_list_value(const Sensor* sensor, uint8_t mode, bool fahrenheit, char* out, size_t size) {
     const NetatmoReading* data = &sensor->data;
-    char text[12];
 
     switch(mode) {
     case ListReadingCo2:
@@ -109,23 +108,12 @@ static void
             snprintf(out, size, "raw --");
         }
         break;
-    case ListReadingStatus:
-        snprintf(
-            out,
-            size,
-            "%s%4ddBm",
-            !(data->fields & NetatmoFieldBattery)            ? "" :
-            netatmo_battery_ok(data->kind, data->battery_mv) ? "OK " :
-                                                               "LOW",
-            sensor->rssi);
+    case ListReadingModule:
+        /* Icons instead, see draw_module_state() */
+        snprintf(out, size, data->fields & (NetatmoFieldBattery | NetatmoFieldLink) ? "" : "--");
         break;
-    case ListReadingLink:
-        if(data->fields & NetatmoFieldLink) {
-            format_db(data->link_db, text, sizeof(text));
-            snprintf(out, size, "lnk %s", text);
-        } else {
-            snprintf(out, size, "lnk --");
-        }
+    case ListReadingSignal:
+        snprintf(out, size, "%ddBm", sensor->rssi);
         break;
     default:
         if(data->kind == NetatmoKindOutdoor || data->kind == NetatmoKindIndoor) {
@@ -162,6 +150,64 @@ static const uint8_t radio_symbol[] = {0x3E, 0x41, 0x1C, 0x22, 0x08}; /* 7x5 */
 static const uint8_t tiny_circle[] = {0x02, 0x05, 0x02}; /* 3x3 */
 static const uint8_t small_percent[] = {0x05, 0x04, 0x02, 0x01, 0x05}; /* 3x5 */
 
+/* 14x7: an outline with up to four bars */
+static void draw_battery(Canvas* canvas, uint8_t x, uint8_t y, uint8_t level) {
+    canvas_draw_frame(canvas, x, y, 13, 7);
+    canvas_draw_line(canvas, x + 13, y + 2, x + 13, y + 4);
+    for(uint8_t i = 0; i < level; ++i) {
+        canvas_draw_box(canvas, x + 1 + i * 3, y + 1, 2, 5);
+    }
+}
+
+/* 11x7 wireless symbol: a dot and two arcs.  Missing ones are only dotted. */
+static void draw_link(Canvas* canvas, uint8_t x, uint8_t y, uint8_t level) {
+    static const uint16_t parts[NETATMO_LINK_FULL][7] = {
+        {0, 0, 0, 0, 0x070, 0x070, 0x020},
+        {0, 0, 0x0F8, 0x104, 0, 0, 0},
+        {0x1FC, 0x202, 0x401, 0, 0, 0, 0},
+    };
+    for(uint8_t part = 0; part < NETATMO_LINK_FULL; ++part) {
+        for(uint8_t row = 0; row < 7; ++row) {
+            for(uint8_t col = 0; col < 11; ++col) {
+                if(!(parts[part][row] & (1u << col))) continue;
+                if(part < level || (row % 2 == 0 && col % 2 == part % 2)) {
+                    canvas_draw_dot(canvas, x + col, y + row);
+                }
+            }
+        }
+    }
+}
+
+static void draw_module_state(Canvas* canvas, const NetatmoReading* data, uint8_t text_y) {
+    if(data->fields & NetatmoFieldBattery) {
+        draw_battery(canvas, 88, text_y - 7, netatmo_battery_level(data->kind, data->battery_mv));
+    }
+    if(data->fields & NetatmoFieldLink) {
+        draw_link(canvas, 109, text_y - 7, netatmo_link_level(data->link_db));
+    }
+}
+
+/* At the right edge, pointing left to the value: this module is the nearest. */
+static void draw_nearest(Canvas* canvas, uint8_t text_y) {
+    for(uint8_t i = 0; i < 3; ++i) {
+        canvas_draw_line(canvas, 122 + i, text_y - 4 - i, 122 + i, text_y - 4 + i);
+    }
+    canvas_draw_line(canvas, 125, text_y - 4, 127, text_y - 4);
+}
+
+/* The module with the strongest signal, SENSOR_MAX if there is none.  A base station
+ * is no module, and an old signal does not count.  The caller holds the mutex. */
+static uint8_t nearest_module(const App* app) {
+    uint8_t nearest = SENSOR_MAX;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        const Sensor* sensor = &app->sensors[i];
+        if(sensor->data.kind == NetatmoKindBase) continue;
+        if(furi_get_tick() - sensor->last_seen > STALE_MS) continue;
+        if(nearest == SENSOR_MAX || sensor->rssi > app->sensors[nearest].rssi) nearest = i;
+    }
+    return nearest;
+}
+
 static void draw_sensor_row(
     Canvas* canvas,
     const Sensor* sensor,
@@ -169,7 +215,8 @@ static void draw_sensor_row(
     bool selected,
     uint8_t reading_mode,
     bool fahrenheit,
-    bool inverse) {
+    bool inverse,
+    bool nearest) {
     char value[24];
     char id[10];
 
@@ -213,6 +260,7 @@ static void draw_sensor_row(
     } else {
         canvas_draw_str(canvas, value_x, text_y, value);
     }
+    if(reading_mode == ListReadingModule) draw_module_state(canvas, &sensor->data, text_y);
 
     /* Just received: a radio symbol after a long frame, a tiny circle after any
      * other, right after the ID and centred on the text height.  Next to a wind
@@ -229,9 +277,13 @@ static void draw_sensor_row(
     uint32_t age = sensor_age(sensor);
     if(reading_mode == ListReadingCo2 && (sensor->data.fields & NetatmoFieldCo2)) {
         age = furi_get_tick() - sensor->last_co2;
+    } else if(reading_mode == ListReadingSignal) {
+        age = furi_get_tick() - sensor->last_seen;
     }
     if(age > STALE_MS) {
         canvas_draw_str(canvas, 122, text_y, "!");
+    } else if(nearest) {
+        draw_nearest(canvas, text_y);
     }
 
     if(selected) {
@@ -320,6 +372,7 @@ void draw_main(Canvas* canvas, void* context) {
             if(first > 0) canvas_draw_line(canvas, 116 - i, 54 + i, 116 + i, 54 + i);
             if(first + 4 < count) canvas_draw_line(canvas, 116 - i, 62 - i, 116 + i, 62 - i);
         }
+        uint8_t nearest = list_reading == ListReadingSignal ? nearest_module(app) : SENSOR_MAX;
         canvas_set_font(canvas, FontKeyboard);
         for(uint8_t row = 0; row < 4; ++row) {
             uint8_t index = first + row;
@@ -332,7 +385,8 @@ void draw_main(Canvas* canvas, void* context) {
                 index == selected,
                 list_reading,
                 app->fahrenheit,
-                list_reading == ListReadingCo2 && co2_is_high(app, &app->sensors[index]));
+                list_reading == ListReadingCo2 && co2_is_high(app, &app->sensors[index]),
+                index == nearest);
         }
     }
 
@@ -571,24 +625,33 @@ void draw_detail(Canvas* canvas, void* context) {
         break;
     }
 
+    /* What the module sends about itself: battery and its link to the base.  Raw
+     * bytes can fill the line above, so the link goes one line lower then. */
     if(data->fields & NetatmoFieldBattery) {
         snprintf(
             line,
             sizeof(line),
-            "Batt: %u.%02uV %s",
+            "%u.%02uV",
             data->battery_mv / 1000,
-            (data->battery_mv % 1000) / 10,
-            netatmo_battery_ok(data->kind, data->battery_mv) ? "OK" : "LOW");
+            (data->battery_mv % 1000) / 10);
         canvas_draw_str(canvas, 2, 42, line);
+        draw_battery(canvas, 34, 35, netatmo_battery_level(data->kind, data->battery_mv));
+    }
+    if(data->fields & NetatmoFieldLink) {
+        bool raw = data->kind == NetatmoKindOther;
+        uint8_t x = raw ? 80 : 54;
+        uint8_t y = raw ? 52 : 42;
+        format_db(data->link_db, line, sizeof(line));
+        canvas_draw_str(canvas, x, y, line);
+        draw_link(canvas, x + strlen(line) * 6 + 2, y - 7, netatmo_link_level(data->link_db));
     }
 
-    if(data->fields & NetatmoFieldLink) {
-        char level[10];
-        format_db(data->link_db, level, sizeof(level));
-        snprintf(line, sizeof(line), "%ddBm  link %s", sensor.rssi, level);
-    } else {
-        snprintf(line, sizeof(line), "%ddBm", sensor.rssi);
-    }
+    snprintf(
+        line,
+        sizeof(line),
+        "%s%ddBm",
+        data->kind == NetatmoKindOther ? "" : "Flipper: ",
+        sensor.rssi);
     canvas_draw_str(canvas, 2, 52, line);
 
     if(data->fields & NetatmoFieldFirmware) {

@@ -29,7 +29,7 @@ can take a few minutes; until then a module shows `waiting`.
 | Control | Action |
 | --- | --- |
 | Up/Down | Select a device |
-| Right (list) | Next reading: temperature and humidity, CO2, battery and signal, link to the base (`lnk`) |
+| Right (list) | Next reading: temperature and humidity, CO2, state of the module, signal at the Flipper |
 | Left (list) | Previous reading; from the first one, open [Config](#config) |
 | OK / Back | Open details / go back; in the list, Back asks before closing the app |
 | Right / Left (details) | Open [trends](#trends-and-history) / go back |
@@ -43,6 +43,10 @@ Signs in the list:
 - `!`: the reading is more than 10 minutes old.
 - Small circle: a frame has just arrived. Radio symbol: a long one, such as a
   full reading.
+- Battery and wireless symbol: battery level and how well the module probably
+  hears its base station, as sent by the module. The levels follow Netatmo's limits.
+- Arrow after a signal in dBm: the module that the Flipper receives best, probably the
+  nearest one.
 
 Devices are grouped by station, and several stations can be in range. Frames with
 impossible values are ignored.

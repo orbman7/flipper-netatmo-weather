@@ -1,3 +1,8 @@
+Unreleased:
+
+- Shows the battery level and the link to the base station as icons, together on one screen.
+- An arrow marks the module with the strongest signal at the Flipper.
+
 v1.0:
 
 - First Netatmo release, based on the Bresser Weather app.

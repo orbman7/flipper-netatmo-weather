@@ -283,16 +283,24 @@ bool netatmo_csv_row(
     return length > 0 && (size_t)length < size;
 }
 
-/* "Low" cutoffs published for the Netatmo cloud API's battery_vp value. */
-bool netatmo_battery_ok(NetatmoKind kind, uint16_t battery_mv) {
-    switch(kind) {
-    case NetatmoKindIndoor:
-        return battery_mv >= 4920;
-    case NetatmoKindWind:
-        return battery_mv >= 4770;
-    default:
-        return battery_mv >= 4500;
-    }
+/* Limits published for the Netatmo cloud API's battery_vp and rf_status values. */
+uint8_t netatmo_battery_level(NetatmoKind kind, uint16_t battery_mv) {
+    static const uint16_t indoor[] = {4560, 4920, 5280, 5640};
+    static const uint16_t wind[] = {4360, 4770, 5180, 5590};
+    static const uint16_t other[] = {4000, 4500, 5000, 5500};
+    const uint16_t* limits = kind == NetatmoKindIndoor ? indoor :
+                             kind == NetatmoKindWind   ? wind :
+                                                         other;
+    uint8_t level = 0;
+    while(level < NETATMO_BATTERY_FULL && battery_mv >= limits[level])
+        level++;
+    return level;
+}
+
+uint8_t netatmo_link_level(int link_db) {
+    if(link_db <= NETATMO_NO_SIGNAL) return 0;
+    if(link_db <= -90) return 1;
+    return link_db <= -76 ? 2 : NETATMO_LINK_FULL;
 }
 
 uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw) {

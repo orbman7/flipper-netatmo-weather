@@ -480,6 +480,19 @@ int main(void) {
     printf("ghost frames in 10 min of noise: %d\n", ghosts.count);
     assert(ghosts.count <= 1);
 
+    /* Levels for the icons */
+    assert(netatmo_battery_level(NetatmoKindIndoor, 4559) == 0);
+    assert(netatmo_battery_level(NetatmoKindIndoor, 4920) == 2);
+    assert(netatmo_battery_level(NetatmoKindIndoor, 5639) == 3);
+    assert(netatmo_battery_level(NetatmoKindIndoor, 6500) == 4);
+    assert(netatmo_battery_level(NetatmoKindOutdoor, 5000) == 3);
+    assert(netatmo_battery_level(NetatmoKindWind, 4769) == 1);
+    assert(netatmo_link_level(NETATMO_NO_SIGNAL) == 0);
+    assert(netatmo_link_level(-90) == 1);
+    assert(netatmo_link_level(-89) == 2);
+    assert(netatmo_link_level(-76) == 2);
+    assert(netatmo_link_level(-75) == 3);
+
     printf("All protocol tests passed.\n");
     return 0;
 }

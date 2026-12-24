@@ -220,9 +220,9 @@ int main(void) {
         {0, 149520, 1717}, {1, 139445, 1724}, {1, 139365, 1778}, {1, 139046, 1820},
         {1, 138726, 1872}, {1, 138647, 1889},
     };
-    NetatmoCo2Cal cals[2] = {{0, 154000, 977, 0}, {1, 147000, 675, 0}};
+    NetatmoCo2Cal cals[2] = {{0, 154000, 977, 0, 0}, {1, 147000, 675, 0, 0}};
     /* Like a fresh air calibration: only the lowest reading of each module. */
-    NetatmoCo2Cal fresh[2] = {{0, 157821, 515, 0}, {1, 148715, 502, 0}};
+    NetatmoCo2Cal fresh[2] = {{0, 157821, 515, 0, 0}, {1, 148715, 502, 0, 0}};
     for(size_t i = 0; i < sizeof(co2_ref) / sizeof(co2_ref[0]); ++i) {
         int module = co2_ref[i].module;
         assert(abs((int)netatmo_co2_ppm(&cals[module], co2_ref[i].raw) - co2_ref[i].ppm) <= 80);
@@ -248,6 +248,13 @@ int main(void) {
     text = "01123403 155716 736 2026-12-24\n01123404 1 420 2026-13-24\n01123405 1 420 2026-12";
     assert(netatmo_co2_cal_parse(text, parsed, 3) == 3);
     assert(parsed[0].date == 20261224 && parsed[1].date == 0 && parsed[2].date == 0);
+    assert(parsed[0].checked == 0);
+    text = "01123403 4294967295 5000 2026-12-16 2026-12-24\r\n01123404 1 420 2026-12-16 x\n"
+           "01123405 1 420 x 2026-12-24";
+    assert(netatmo_co2_cal_parse(text, parsed, 3) == 3);
+    assert(parsed[0].date == 20261216 && parsed[0].checked == 20261224);
+    assert(parsed[1].date == 20261216 && parsed[1].checked == 0);
+    assert(parsed[2].date == 0 && parsed[2].checked == 0);
     assert(netatmo_co2_cal_parse("", parsed, 3) == 0);
 
     /* CSV lines: always 13 columns, empty where the frame has no value. */

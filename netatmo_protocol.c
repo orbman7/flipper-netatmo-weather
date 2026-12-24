@@ -298,8 +298,10 @@ uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw) {
     return (uint16_t)(ppm + 0.5f);
 }
 
-/* "2026-12-24" as 20261224, or 0 if there is no valid date. */
-static uint32_t parse_date(const char* text) {
+/* "2026-12-24" as 20261224, or 0 if there is no valid date.  Moves *pos behind
+ * a valid one. */
+static uint32_t parse_date(const char** pos) {
+    const char* text = *pos;
     unsigned long part[3];
     for(uint8_t i = 0; i < 3; ++i) {
         while(i == 0 && *text == ' ')
@@ -308,12 +310,13 @@ static uint32_t parse_date(const char* text) {
         char* end;
         part[i] = strtoul(text, &end, 10);
         if(i < 2 && *end != '-') return 0;
-        text = end + 1;
+        text = i < 2 ? end + 1 : end;
     }
     if(part[0] < 2000 || part[0] > 2099 || part[1] < 1 || part[1] > 12 || part[2] < 1 ||
        part[2] > 31) {
         return 0;
     }
+    *pos = text;
     return (uint32_t)(part[0] * 10000 + part[1] * 100 + part[2]);
 }
 
@@ -321,7 +324,7 @@ uint8_t netatmo_co2_cal_parse(const char* text, NetatmoCo2Cal* cals, uint8_t max
     uint8_t count = 0;
     while(*text && count < max) {
         /* Copy one line, so that strtoul() cannot run on into the next one. */
-        char line[48];
+        char line[64];
         size_t length = strcspn(text, "\n");
         size_t used = length < sizeof(line) ? length : sizeof(line) - 1;
         memcpy(line, text, used);
@@ -337,7 +340,9 @@ uint8_t netatmo_co2_cal_parse(const char* text, NetatmoCo2Cal* cals, uint8_t max
         cals[count].id = (uint32_t)id;
         cals[count].raw = (uint32_t)raw;
         cals[count].ppm = (uint16_t)ppm;
-        cals[count].date = parse_date(pos);
+        const char* dates = pos;
+        cals[count].date = parse_date(&dates);
+        cals[count].checked = cals[count].date ? parse_date(&dates) : 0;
         count++;
     }
     return count;

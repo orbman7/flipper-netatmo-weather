@@ -30,6 +30,7 @@
 /* A lowest level above this is no fresh air: about 500 ppm was seen with the
  * window open. */
 #define CO2_CAL_MAX_PPM 600
+#define SECONDS_PER_DAY (24 * 60 * 60)
 #define CO2_CAL_PATH    APP_DATA_PATH("co2.txt")
 
 #define CONFIG_PATH    APP_DATA_PATH("config.txt")
@@ -931,18 +932,22 @@ static bool co2_cal_save(App* app) {
     bool ok = storage_file_open(file, CO2_CAL_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS);
     for(uint8_t i = 0; ok && i < app->co2_cal_count; ++i) {
         const NetatmoCo2Cal* cal = &app->co2_cal[i];
-        char line[48];
+        char line[64];
         char date[16] = "";
+        char checked[16] = "";
         if(cal->date) format_date(cal->date, date, sizeof(date));
+        if(cal->date && cal->checked) format_date(cal->checked, checked, sizeof(checked));
         int size = snprintf(
             line,
             sizeof(line),
-            "%08lX %lu %u%s%s\n",
+            "%08lX %lu %u%s%s%s%s\n",
             (unsigned long)cal->id,
             (unsigned long)cal->raw,
             cal->ppm,
-            cal->date ? " " : "",
-            date);
+            *date ? " " : "",
+            date,
+            *checked ? " " : "",
+            checked);
         ok = storage_file_write(file, line, size) == (size_t)size;
     }
     storage_file_close(file);
@@ -991,7 +996,8 @@ static uint32_t csv_file_highest_raw(File* file, const char* path, uint32_t id) 
     return highest;
 }
 
-static uint32_t csv_highest_raw(uint32_t id) {
+/* Search the files from first to last days ago; 0 is today. */
+static uint32_t csv_highest_raw(uint32_t id, uint8_t first, uint8_t last) {
     uint32_t highest = 0;
     DateTime day;
     furi_hal_rtc_get_datetime(&day);
@@ -999,9 +1005,9 @@ static uint32_t csv_highest_raw(uint32_t id) {
 
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
-    for(uint8_t i = 0; i < CO2_CAL_DAYS; ++i) {
+    for(uint8_t i = first; i <= last; ++i) {
         char path[48];
-        datetime_timestamp_to_datetime(timestamp - i * 24 * 60 * 60, &day);
+        datetime_timestamp_to_datetime(timestamp - i * SECONDS_PER_DAY, &day);
         csv_path(&day, path, sizeof(path));
         uint32_t raw = csv_file_highest_raw(file, path, id);
         if(raw > highest) highest = raw;
@@ -1016,7 +1022,7 @@ static uint32_t csv_highest_raw(uint32_t id) {
  * above fresh air by the current calibration: the room was not aired then.  A
  * new module has nothing to judge by, so the question asks for it. */
 static void calibrate_ask(App* app, uint32_t id) {
-    uint32_t raw = csv_highest_raw(id);
+    uint32_t raw = csv_highest_raw(id, 0, CO2_CAL_DAYS - 1);
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     for(uint8_t i = 0; i < app->sensor_count; ++i) {
@@ -1077,27 +1083,89 @@ static void calibrate_ask(App* app, uint32_t id) {
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrate);
 }
 
-static void calibrate_set(App* app) {
+static uint32_t date_today(void) {
     DateTime now;
     furi_hal_rtc_get_datetime(&now);
-    app->co2_new.date = now.year * 10000 + now.month * 100 + now.day;
+    return now.year * 10000 + now.month * 100 + now.day;
+}
 
+static int32_t date_to_days(uint32_t date) {
+    DateTime day = {
+        .year = date / 10000,
+        .month = date / 100 % 100,
+        .day = date % 100,
+    };
+    return (int32_t)(datetime_datetime_to_timestamp(&day) / SECONDS_PER_DAY);
+}
+
+/* Replace or add the calibration of one module and save it with today's date. */
+static bool calibration_store(App* app, NetatmoCo2Cal cal) {
+    cal.date = date_today();
+    cal.checked = 0;
     bool changed = false;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     uint8_t index = 0;
-    while(index < app->co2_cal_count && app->co2_cal[index].id != app->co2_new.id)
+    while(index < app->co2_cal_count && app->co2_cal[index].id != cal.id)
         index++;
     if(index < CO2_CAL_MAX) {
         if(index == app->co2_cal_count) app->co2_cal_count++;
-        app->co2_cal[index] = app->co2_new;
+        app->co2_cal[index] = cal;
         for(uint8_t i = 0; i < app->sensor_count; ++i) {
-            if(app->sensors[i].data.id == app->co2_new.id) update_co2(app, &app->sensors[i]);
+            if(app->sensors[i].data.id == cal.id) update_co2(app, &app->sensors[i]);
         }
         changed = true;
     }
     furi_mutex_release(app->mutex);
+    return changed && co2_cal_save(app);
+}
 
-    bool ok = changed && co2_cal_save(app);
+/* Called for each CO2 frame.  Repeats a calibration that is more than
+ * CO2_CAL_DAYS days old, under the same condition as in calibrate_ask().  Today
+ * is left out: during an airing the level may still be falling.  A failed try is
+ * saved with its date, so the next one, a day later at the earliest, only reads
+ * the days since then.  Without a date the calibration is never repeated. */
+static void calibrate_auto(App* app, uint32_t id) {
+    NetatmoCo2Cal* cal = app->co2_cal;
+    while(cal < app->co2_cal + app->co2_cal_count && cal->id != id)
+        cal++;
+    if(cal == app->co2_cal + app->co2_cal_count || !cal->date) return;
+
+    uint32_t today = date_today();
+    if(cal->checked == today) return;
+    int32_t age = date_to_days(today) - date_to_days(cal->date);
+    if(age <= CO2_CAL_DAYS) return;
+
+    int32_t days = CO2_CAL_DAYS;
+    if(cal->checked) {
+        int32_t since = date_to_days(today) - date_to_days(cal->checked);
+        /* Negative if the clock was set back: then search everything. */
+        if(since > 0 && since < days) days = since;
+    }
+
+    uint32_t raw = csv_highest_raw(id, 1, days);
+    uint16_t ppm = raw ? netatmo_co2_ppm(cal, raw) : 0;
+    bool allowed = raw && ppm <= CO2_CAL_MAX_PPM;
+    bool saved;
+    if(allowed) {
+        saved = calibration_store(
+            app, (NetatmoCo2Cal){.id = id, .raw = raw, .ppm = NETATMO_FRESH_AIR_PPM});
+    } else {
+        cal->checked = today;
+        saved = co2_cal_save(app);
+    }
+    FURI_LOG_I(
+        TAG,
+        "%08lX calibrated %ld days ago, lowest in %ld new days %u ppm: %s%s",
+        (unsigned long)id,
+        (long)age,
+        (long)days,
+        ppm,
+        allowed ? "recalibrated" : "kept",
+        saved ? "" : ", cannot save");
+}
+
+static void calibrate_set(App* app) {
+    bool ok = calibration_store(app, app->co2_new);
     notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
 }
 
@@ -1378,6 +1446,7 @@ static bool custom_event_callback(void* context, uint32_t event) {
             snprintf(&hex[i * 2], 3, "%02X", frame.reading.raw[i]);
         }
         FURI_LOG_I(TAG, "raw %s", hex);
+        if(frame.reading.fields & NetatmoFieldCo2) calibrate_auto(app, frame.reading.id);
         csv_append(app, &frame);
     }
     return true;

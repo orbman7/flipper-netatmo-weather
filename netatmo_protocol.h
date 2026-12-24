@@ -94,6 +94,7 @@ typedef struct {
     uint32_t raw; /* raw signal at the known point */
     uint16_t ppm; /* CO2 at the known point */
     uint32_t date; /* of the calibration, e.g. 20261224; 0 = unknown */
+    uint32_t checked; /* last failed automatic recalibration, 0 = none */
 } NetatmoCo2Cal;
 
 /* Two modules fitted together against Netatmo's own values, 500-1560 ppm;
@@ -107,8 +108,9 @@ uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw);
 
 /*
  * Parse calibration text, one module per line: ID (hex), raw signal, ppm and
- * optionally the date as 2026-12-24.  Anything else after the ppm is ignored,
- * such as the rate that older versions stored.
+ * optionally two dates as 2026-12-24: of the calibration and of the last failed
+ * try to repeat it.  Anything else after the ppm is ignored, such as the rate
+ * that older versions stored.
  * Lines that are not valid are skipped.  Returns the number of entries.
  */
 uint8_t netatmo_co2_cal_parse(const char* text, NetatmoCo2Cal* cals, uint8_t max);

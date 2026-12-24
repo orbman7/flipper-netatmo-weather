@@ -120,10 +120,17 @@ room was aired; if it was not, all values will read much too low. If an old
 calibration is so far off that it blocks a new one, delete the module's line in
 `co2.txt`. A module can be chosen once a full reading of it has arrived.
 
+**Automatic recalibration.** When CO2 arrives from a module whose calibration is
+more than 7 days old, the app repeats it by itself with the lowest level of the
+last 7 complete days, under the same 600 ppm condition. If the room was not aired,
+it keeps the old calibration, adds the date of the failed try to the module's line
+in `co2.txt`, and later searches only the days since then, once a day. A line
+without a date is never changed automatically.
+
 For better accuracy, edit `/ext/apps_data/netatmo_weather/co2.txt` with a value
 from the Netatmo app. One line per module: ID, raw number, ppm at that moment and
-optionally the date, for example `01123403 155716 736 2026-12-24`. Restart the app
-afterwards.
+optionally the date, for example `01123403 155716 736 2026-12-24`. Leave out the
+second date, of a failed try. Restart the app afterwards.
 
 ## Protocol
 

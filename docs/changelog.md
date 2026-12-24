@@ -29,3 +29,4 @@ v1.0:
 - Asks before closing the app, since that ends the recording.
 - A CO2 calibration ignores a single extreme value: two readings in a row must reach the level.
 - A power loss while saving no longer destroys the settings or the calibrations.
+- A CO2 calibration is refused above 500 ppm instead of 600: a partly aired room is not fresh air.

@@ -21,9 +21,9 @@
 
 #define CO2_CAL_MAX     8
 #define CO2_CAL_DAYS    7 /* CSV files to search for the lowest level */
-/* A lowest level above this is no fresh air: about 500 ppm was seen with the
- * window open. */
-#define CO2_CAL_MAX_PPM 600
+/* A lowest level above this is no fresh air.  A room that was only partly aired
+ * reached 570 ppm: taking that for 420 would make all values 200 ppm too low. */
+#define CO2_CAL_MAX_PPM 500
 #define SECONDS_PER_DAY (24 * 60 * 60)
 #define CO2_CAL_PATH    APP_DATA_PATH("co2.txt")
 

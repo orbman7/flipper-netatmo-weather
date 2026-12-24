@@ -162,7 +162,7 @@ it as fresh air (420 ppm). The date is saved and shown there the next time.
 Repeat it now and then, since the sensors drift.
 
 Only a room with a reasonably low level can be calibrated. If the current
-calibration puts the lowest level above 600 ppm, the app refuses: air the room
+calibration puts the lowest level above 500 ppm, the app refuses: air the room
 first. A new module has no ppm value to judge by, so the app asks whether the
 room was aired; if it was not, all values will read much too low. If an old
 calibration is so far off that it blocks a new one, delete it first: press OK
@@ -171,7 +171,7 @@ a full reading of it has arrived, or at any time if it is calibrated.
 
 **Automatic recalibration.** When CO2 arrives from a module whose calibration is
 more than 7 days old, the app repeats it by itself with the lowest level of the
-last 7 complete days, under the same 600 ppm condition. If the room was not aired,
+last 7 complete days, under the same 500 ppm condition. If the room was not aired,
 it keeps the old calibration, adds the date of the failed try to the module's line
 in `co2.txt`, and later searches only the days since then, once a day.
 

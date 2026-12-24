@@ -39,6 +39,58 @@ static void remove_sensor_at(App* app, uint8_t index) {
     }
 }
 
+/* Insert a device into its part of the list: first the active devices, then the silent
+ * ones, each part grouped by station.  The same device stays selected, also on its
+ * open detail page, unless the cursor shall stay at the top.  The caller holds the mutex
+ * and made sure that there is room. */
+static Sensor* insert_sensor(App* app, const Sensor* added, bool stay_at_top) {
+    const NetatmoReading* list[SENSOR_MAX];
+    uint8_t first = 0;
+    uint8_t count = 0;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        if(app->sensors[i].silent == added->silent) {
+            list[count++] = &app->sensors[i].data;
+        } else if(added->silent) {
+            first++;
+        }
+    }
+    uint8_t pos = first + netatmo_list_position(list, count, &added->data);
+    for(uint8_t i = app->sensor_count; i > pos; --i)
+        app->sensors[i] = app->sensors[i - 1];
+    if(app->sensor_count > 0 && pos <= app->selected && !stay_at_top) app->selected++;
+    app->sensor_count++;
+    app->sensors[pos] = *added;
+    return &app->sensors[pos];
+}
+
+/* In the list, a cursor at the top stays there, so that active devices stay in sight.
+ * A device that the user picked further down stays selected. */
+static bool cursor_at_top(const App* app) {
+    return app->list_shown && app->selected == 0 && !app->picked;
+}
+
+/* Move devices that fell silent down, and those heard again up. */
+void arrange_sensors(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    uint32_t now = furi_get_tick();
+    for(uint8_t i = 0; i < app->sensor_count;) {
+        bool silent = now - app->sensors[i].last_seen > SILENT_MS;
+        if(app->sensors[i].silent == silent) {
+            i++;
+            continue;
+        }
+        Sensor moved = app->sensors[i];
+        bool top = cursor_at_top(app);
+        bool follow = app->selected == i && !top;
+        moved.silent = silent;
+        remove_sensor_at(app, i);
+        const Sensor* sensor = insert_sensor(app, &moved, top);
+        if(follow) app->selected = sensor - app->sensors;
+        i = 0; /* the others have moved */
+    }
+    furi_mutex_release(app->mutex);
+}
+
 /* The device not heard for longest, except the selected one, whose detail page
  * may be open. */
 static uint8_t oldest_sensor(const App* app) {
@@ -90,20 +142,10 @@ bool apply_frame(App* app, const RxFrame* frame) {
             furi_mutex_release(app->mutex);
             return false;
         }
+        bool top = cursor_at_top(app);
         if(app->sensor_count >= SENSOR_MAX) remove_sensor_at(app, oldest_sensor(app));
-        const NetatmoReading* list[SENSOR_MAX];
-        for(uint8_t i = 0; i < app->sensor_count; ++i)
-            list[i] = &app->sensors[i].data;
-        uint8_t pos = netatmo_list_position(list, app->sensor_count, in);
-        for(uint8_t i = app->sensor_count; i > pos; --i)
-            app->sensors[i] = app->sensors[i - 1];
-        /* Keep the same device selected, also on its open detail page. */
-        if(app->sensor_count > 0 && pos <= app->selected) app->selected++;
-        app->sensor_count++;
-        sensor = &app->sensors[pos];
-        memset(sensor, 0, sizeof(Sensor));
-        sensor->used = true;
-        sensor->data = *in;
+        Sensor added = {.used = true, .data = *in};
+        sensor = insert_sensor(app, &added, top);
     } else if(
         in->kind == NetatmoKindModule ||
         (in->kind == NetatmoKindOther && sensor->data.kind != NetatmoKindModule &&
@@ -140,6 +182,7 @@ bool apply_frame(App* app, const RxFrame* frame) {
     app->frames_total++;
 
     furi_mutex_release(app->mutex);
+    arrange_sensors(app);
     return is_new;
 }
 
@@ -184,6 +227,7 @@ void clear_sensors(App* app) {
     memset(app->sensors, 0, sizeof(app->sensors));
     app->sensor_count = 0;
     app->selected = 0;
+    app->picked = false;
     app->frames_total = 0;
     memset(app->unconfirmed, 0, sizeof(app->unconfirmed));
     furi_mutex_release(app->mutex);
@@ -193,6 +237,7 @@ void remove_selected_sensor(App* app) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     if(app->sensor_count > 0 && app->selected < app->sensor_count) {
         remove_sensor_at(app, app->selected);
+        app->picked = app->selected > 0;
     }
     furi_mutex_release(app->mutex);
 }
@@ -201,6 +246,7 @@ void select_previous(App* app) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     if(app->sensor_count > 0) {
         app->selected = (app->selected + app->sensor_count - 1) % app->sensor_count;
+        app->picked = app->selected > 0;
     }
     furi_mutex_release(app->mutex);
 }
@@ -209,6 +255,7 @@ void select_next(App* app) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     if(app->sensor_count > 0) {
         app->selected = (app->selected + 1) % app->sensor_count;
+        app->picked = app->selected > 0;
     }
     furi_mutex_release(app->mutex);
 }

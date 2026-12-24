@@ -48,8 +48,8 @@ Signs in the list:
 - Arrow after a signal in dBm: the module that the Flipper receives best, probably the
   nearest one.
 
-Devices are grouped by station, and several stations can be in range. Frames with
-impossible values are ignored.
+Devices are grouped by station, and several stations can be in range. Devices not heard
+for 5 minutes move below the active ones. Frames with impossible values are ignored.
 
 ### Config
 

@@ -41,6 +41,7 @@
 
 #define SENSOR_MAX    24 /* a few stations with their modules */
 #define STALE_MS      (10 * 60 * 1000)
+#define SILENT_MS     (5 * 60 * 1000) /* below the active devices from then on */
 #define REFRESH_MS    500
 #define BASE_LOST_MS  60000
 /* Mark next to the ID after a frame.  It goes at the first refresh after this
@@ -84,6 +85,7 @@ typedef enum {
 
 typedef struct {
     bool used;
+    bool silent; /* in the lower part of the list, see arrange_sensors() */
     NetatmoReading data; /* merged from all frame types of this sensor */
     uint16_t co2_ppm; /* 0 = module not calibrated */
     float wind_max_kmh; /* highest value received since the app started */
@@ -146,6 +148,8 @@ typedef struct {
     Sensor sensors[SENSOR_MAX];
     uint8_t sensor_count;
     uint8_t selected;
+    bool picked; /* by the user, below the top of the list */
+    bool list_shown;
     uint8_t list_reading;
     uint32_t frames_total;
     uint32_t unconfirmed[SENSOR_MAX]; /* IDs received once, not listed yet */
@@ -255,6 +259,7 @@ void co2_alarm(App* app, uint32_t id);
 void correct_kind(const App* app, NetatmoReading* reading);
 void clear_sensors(App* app);
 void remove_selected_sensor(App* app);
+void arrange_sensors(App* app);
 void select_previous(App* app);
 void select_next(App* app);
 void cycle_list_reading(App* app);

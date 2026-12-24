@@ -69,6 +69,7 @@ static void tick_event_callback(void* context) {
     App* app = context;
     scan_finish(app);
     prune_at_start(app);
+    arrange_sensors(app);
     if(app->trend) trend_update(app);
 }
 
@@ -118,6 +119,14 @@ static void refresh_timer_callback(void* context) {
     refresh_view(app->view_trend);
 }
 
+static void list_enter(void* context) {
+    ((App*)context)->list_shown = true;
+}
+
+static void list_exit(void* context) {
+    ((App*)context)->list_shown = false;
+}
+
 static View* create_view(App* app, ViewDrawCallback draw, ViewInputCallback input) {
     View* view = view_alloc();
     view_set_context(view, app); /* input callbacks receive this */
@@ -140,6 +149,8 @@ static App* app_alloc(void) {
     app->gui = furi_record_open(RECORD_GUI);
 
     app->view_main = create_view(app, draw_main, main_input_callback);
+    view_set_enter_callback(app->view_main, list_enter);
+    view_set_exit_callback(app->view_main, list_exit);
     app->view_detail = create_view(app, draw_detail, detail_input_callback);
     app->view_report = create_view(app, draw_report, report_input_callback);
     app->view_trend = create_view(app, draw_trend, trend_input_callback);

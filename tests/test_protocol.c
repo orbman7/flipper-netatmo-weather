@@ -319,6 +319,24 @@ int main(void) {
         if(in_run) assert(repaired.count == 2 && repaired.last.co2_raw == 146241);
     }
 
+    /* The same after the radio was restarted in the middle of a frame */
+    {
+        NetatmoStream restarted;
+        netatmo_stream_reset(&restarted);
+        restarted.learned_sync = 0xe9c8;
+        restarted.active = 5;
+        restarted.history = 0xaaaa;
+        netatmo_stream_restart(&restarted);
+        assert(restarted.learned_sync == 0xe9c8 && !restarted.active && !restarted.history);
+    }
+
+    /* An indoor module with nearly empty batteries */
+    r = (NetatmoReading){.kind = NetatmoKindOutdoor, .battery_mv = 6800};
+    netatmo_as_indoor(&r);
+    assert(r.kind == NetatmoKindIndoor && r.battery_mv == 3400);
+    netatmo_as_indoor(&r);
+    assert(r.kind == NetatmoKindIndoor && r.battery_mv == 3400);
+
     assert(netatmo_decode_frame(status, sizeof(status), &r));
     assert(r.kind == NetatmoKindModule && r.id == 0x015a9102 && r.link_db == -83);
 

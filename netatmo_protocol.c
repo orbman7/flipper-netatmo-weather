@@ -187,6 +187,12 @@ bool netatmo_decode_frame(const uint8_t* b, size_t size, NetatmoReading* out) {
     return true;
 }
 
+void netatmo_as_indoor(NetatmoReading* reading) {
+    if(reading->kind != NetatmoKindOutdoor) return;
+    reading->kind = NetatmoKindIndoor;
+    reading->battery_mv /= 2; /* see decode_temp_hum() */
+}
+
 uint8_t netatmo_list_position(
     const NetatmoReading* const* list,
     uint8_t count,
@@ -380,6 +386,12 @@ bool netatmo_csv_co2(const char* line, uint32_t* id, uint32_t* raw) {
 
 void netatmo_stream_reset(NetatmoStream* stream) {
     memset(stream, 0, sizeof(*stream));
+}
+
+void netatmo_stream_restart(NetatmoStream* stream) {
+    uint16_t sync = stream->learned_sync;
+    netatmo_stream_reset(stream);
+    stream->learned_sync = sync;
 }
 
 static bool length_is_known(uint8_t len) {

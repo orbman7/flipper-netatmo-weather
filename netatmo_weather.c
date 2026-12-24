@@ -39,6 +39,11 @@
 #define HISTORY_PROBE     400 /* holds one complete line */
 #define HISTORY_FILES_MAX 1500
 
+/* Readings that could not be saved yet, e.g. while the file is copied over USB */
+#define CSV_WAITING_MAX 32
+#define CSV_RETRY_MS    3000
+#define CSV_LATE_MS     2000 /* tell the user from then on */
+
 #define CONFIG_PATH    APP_DATA_PATH("config.txt")
 #define CONFIG_TYPE    "Netatmo Weather config"
 #define CONFIG_VERSION 1
@@ -123,6 +128,13 @@ typedef struct {
 } RxFrame;
 
 typedef struct {
+    uint32_t id;
+    DateTime time;
+    uint32_t tick;
+    char* line;
+} CsvRow;
+
+typedef struct {
     Gui* gui;
     ViewDispatcher* dispatcher;
     View* view_main;
@@ -173,6 +185,7 @@ typedef struct {
     char calibrate_header[16];
     char calibrate_text[96];
     uint8_t prune; /* index in prune_days[] */
+    bool prune_pending; /* at the start, see prune_at_start() */
     char prune_header[24];
     char prune_text[96];
 
@@ -183,8 +196,21 @@ typedef struct {
     volatile bool fahrenheit; /* on the screen only, the CSV keeps Celsius */
 
     uint32_t csv_rows; /* written since the app started */
-    bool csv_failed; /* last write did not work, e.g. no SD card */
+    CsvRow csv_waiting[CSV_WAITING_MAX]; /* oldest first */
+    uint8_t csv_waiting_count;
+    FuriThread* csv_thread; /* saves them */
+    volatile bool csv_running;
     FuriMutex* sd_mutex; /* held while a CSV file is open; taken before `mutex` */
+
+    /* A third thread searches them for the lowest CO2 level of a module. */
+    FuriThread* scan_thread;
+    volatile bool scan_cancel;
+    volatile bool scan_busy;
+    bool scan_auto; /* for calibrate_auto(), otherwise for the question */
+    uint32_t scan_id;
+    uint8_t scan_first; /* days ago */
+    uint8_t scan_last;
+    uint32_t scan_raw; /* result, 0 = none */
 
     /* A thread reads the CSV files for the report or the trend. */
     FuriThread* history_thread;
@@ -206,6 +232,7 @@ typedef struct {
     uint32_t trend_id; /* what was asked for last */
     uint32_t trend_span;
     uint32_t trend_started;
+    volatile bool trend_dirty; /* a new reading of this module was saved */
 } App;
 
 /* Data older than this is deleted; 0 = never. */
@@ -635,8 +662,13 @@ static void draw_main(Canvas* canvas, void* context) {
         canvas_draw_str(canvas, 2, 61, "Waiting for a sensor...");
     } else {
         char footer[40];
-        if(app->csv_failed) {
-            snprintf(footer, sizeof(footer), "%lu frames  SD card error", (unsigned long)frames);
+        if(app->csv_waiting_count && furi_get_tick() - app->csv_waiting[0].tick > CSV_LATE_MS) {
+            snprintf(
+                footer,
+                sizeof(footer),
+                "%lu frames  %u not saved",
+                (unsigned long)frames,
+                app->csv_waiting_count);
         } else {
             snprintf(
                 footer,
@@ -1105,66 +1137,145 @@ static void csv_path(const DateTime* day, char* out, size_t size) {
         (unsigned)day->day);
 }
 
-/* Highest raw CO2 signal, i.e. the lowest CO2 level, that one CSV file holds for
- * a module.  0 if there is none. */
-static uint32_t csv_file_highest_raw(File* file, const char* path, uint32_t id) {
-    uint32_t highest = 0;
-    if(storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
-        const size_t chunk_size = 1024;
-        char* chunk = malloc(chunk_size);
-        char line[96]; /* the CO2 columns come early: the rest may be cut off */
-        size_t length = 0;
-        size_t size;
-        while((size = storage_file_read(file, chunk, chunk_size)) > 0) {
-            for(size_t i = 0; i < size; ++i) {
-                if(chunk[i] != '\n') {
-                    if(length < sizeof(line) - 1) line[length++] = chunk[i];
-                    continue;
-                }
-                line[length] = '\0';
-                length = 0;
-                uint32_t line_id, raw;
-                if(netatmo_csv_co2(line, &line_id, &raw) && line_id == id && raw > highest) {
-                    highest = raw;
-                }
-            }
-        }
-        free(chunk);
+/* Opening a file that is open elsewhere waits until it is closed.  So that a new
+ * reading can be saved meanwhile, the file is only open for one piece at a time. */
+static size_t csv_read_piece(
+    App* app,
+    const char* path,
+    uint32_t offset,
+    char* out,
+    size_t size,
+    const volatile bool* cancel) {
+    size_t length = 0;
+    while(furi_mutex_acquire(app->sd_mutex, 100) != FuriStatusOk) {
+        if(*cancel) return 0;
     }
-    storage_file_close(file);
-    return highest;
-}
-
-/* Search the files from first to last days ago; 0 is today. */
-static uint32_t csv_highest_raw(App* app, uint32_t id, uint8_t first, uint8_t last) {
-    uint32_t highest = 0;
-    DateTime day;
-    furi_hal_rtc_get_datetime(&day);
-    uint32_t timestamp = datetime_datetime_to_timestamp(&day);
-
-    furi_mutex_acquire(app->sd_mutex, FuriWaitForever);
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
-    for(uint8_t i = first; i <= last; ++i) {
-        char path[48];
-        datetime_timestamp_to_datetime(timestamp - i * SECONDS_PER_DAY, &day);
-        csv_path(&day, path, sizeof(path));
-        uint32_t raw = csv_file_highest_raw(file, path, id);
-        if(raw > highest) highest = raw;
+    if(storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING) &&
+       storage_file_seek(file, offset, true)) {
+        length = storage_file_read(file, out, size);
     }
+    storage_file_close(file);
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
     furi_mutex_release(app->sd_mutex);
-    return highest;
+    return length;
+}
+
+/* Where to start reading for lines from this time on; a bit too early is fine.
+ * The lines are in order of time, unless the clock was changed. */
+static uint32_t csv_find_time(
+    App* app,
+    const char* path,
+    uint32_t time,
+    char* buffer,
+    const volatile bool* cancel) {
+    FileInfo info = {0};
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    if(storage_common_stat(storage, path, &info) != FSE_OK) info.size = 0;
+    furi_record_close(RECORD_STORAGE);
+
+    uint32_t low = 0;
+    uint32_t high = info.size;
+    while(high - low > HISTORY_PIECE && !*cancel) {
+        uint32_t middle = low + (high - low) / 2;
+        size_t length = csv_read_piece(app, path, middle, buffer, HISTORY_PROBE, cancel);
+        buffer[length] = '\0';
+        const char* line = strchr(buffer, '\n');
+        uint32_t line_time;
+        if(line && netatmo_record_time(line + 1, &line_time) && line_time < time) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+static void csv_feed(
+    App* app,
+    const char* path,
+    uint32_t start_time,
+    const volatile bool* cancel,
+    NetatmoLineCallback callback,
+    void* context) {
+    char* buffer = malloc(HISTORY_PIECE + 1);
+    NetatmoLines* lines = malloc(sizeof(NetatmoLines));
+    lines->length = 0;
+    uint32_t offset = start_time ? csv_find_time(app, path, start_time, buffer, cancel) : 0;
+    while(!*cancel) {
+        size_t size = csv_read_piece(app, path, offset, buffer, HISTORY_PIECE, cancel);
+        netatmo_lines_feed(lines, buffer, size, callback, context);
+        offset += size;
+        if(size < HISTORY_PIECE) break;
+    }
+    free(lines);
+    free(buffer);
+}
+
+typedef struct {
+    uint32_t id;
+    uint32_t highest;
+} RawSearch;
+
+static void raw_line(const char* line, void* context) {
+    RawSearch* search = context;
+    uint32_t id, raw;
+    if(netatmo_csv_co2(line, &id, &raw) && id == search->id && raw > search->highest) {
+        search->highest = raw;
+    }
+}
+
+/* Highest raw CO2 signal, i.e. the lowest CO2 level, of a module in the files from
+ * first to last days ago; 0 is today.  0 if there is none. */
+static uint32_t csv_highest_raw(App* app, uint32_t id, uint8_t first, uint8_t last) {
+    RawSearch search = {.id = id};
+    DateTime day;
+    furi_hal_rtc_get_datetime(&day);
+    uint32_t timestamp = datetime_datetime_to_timestamp(&day);
+    for(uint8_t i = first; i <= last && !app->scan_cancel; ++i) {
+        char path[48];
+        datetime_timestamp_to_datetime(timestamp - i * SECONDS_PER_DAY, &day);
+        csv_path(&day, path, sizeof(path));
+        csv_feed(app, path, 0, &app->scan_cancel, raw_line, &search);
+    }
+    return search.highest;
+}
+
+static int32_t scan_thread_callback(void* context) {
+    App* app = context;
+    app->scan_raw = csv_highest_raw(app, app->scan_id, app->scan_first, app->scan_last);
+    app->scan_busy = false; /* scan_finish() is next */
+    return 0;
+}
+
+static void scan_stop(App* app) {
+    if(!app->scan_thread) return;
+    app->scan_cancel = true;
+    furi_thread_join(app->scan_thread);
+    furi_thread_free(app->scan_thread);
+    app->scan_thread = NULL;
+    app->scan_cancel = false;
+}
+
+static void scan_start(App* app, uint32_t id, uint8_t first, uint8_t last, bool automatic) {
+    scan_stop(app);
+    app->scan_id = id;
+    app->scan_first = first;
+    app->scan_last = last;
+    app->scan_auto = automatic;
+    app->scan_busy = true;
+    app->scan_thread = furi_thread_alloc_ex("NetatmoScan", 3072, scan_thread_callback, app);
+    furi_thread_set_priority(app->scan_thread, FuriThreadPriorityLow);
+    furi_thread_start(app->scan_thread);
 }
 
 /* Take the lowest recent CO2 level of a module as fresh air: the last days in the
  * CSV files, or the current value if that is lower.  Refused if that level is far
  * above fresh air by the current calibration: the room was not aired then.  A
  * new module has nothing to judge by, so the question asks for it. */
-static void calibrate_ask(App* app, uint32_t id) {
-    uint32_t raw = csv_highest_raw(app, id, 0, CO2_CAL_DAYS - 1);
-
+static void calibrate_answer(App* app, uint32_t id, uint32_t raw) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     for(uint8_t i = 0; i < app->sensor_count; ++i) {
         const NetatmoReading* data = &app->sensors[i].data;
@@ -1218,7 +1329,26 @@ static void calibrate_ask(App* app, uint32_t id) {
     dialog_ex_set_left_button_text(app->calibrate_dialog, "Back");
     dialog_ex_set_right_button_text(app->calibrate_dialog, allowed ? "Set" : NULL);
     dialog_ex_set_center_button_text(app->calibrate_dialog, ppm ? "Delete" : NULL);
+}
+
+/* The answer follows when the files have been searched. */
+static void calibrate_ask(App* app, uint32_t id) {
+    app->co2_new = (NetatmoCo2Cal){.id = id};
     app->co2_delete = false;
+    snprintf(app->calibrate_header, sizeof(app->calibrate_header), "CO2 %08lX", (unsigned long)id);
+    snprintf(
+        app->calibrate_text,
+        sizeof(app->calibrate_text),
+        "Searching the readings\nof the last %u days...",
+        CO2_CAL_DAYS);
+    dialog_ex_set_header(
+        app->calibrate_dialog, app->calibrate_header, 64, 4, AlignCenter, AlignTop);
+    dialog_ex_set_text(
+        app->calibrate_dialog, app->calibrate_text, 64, 33, AlignCenter, AlignCenter);
+    dialog_ex_set_left_button_text(app->calibrate_dialog, "Back");
+    dialog_ex_set_center_button_text(app->calibrate_dialog, NULL);
+    dialog_ex_set_right_button_text(app->calibrate_dialog, NULL);
+    scan_start(app, id, 0, CO2_CAL_DAYS - 1, false);
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrate);
 }
 
@@ -1252,30 +1382,36 @@ static bool calibration_store(App* app, NetatmoCo2Cal cal) {
     return changed && co2_cal_save(app);
 }
 
-/* Called for each CO2 frame.  Repeats a calibration that is more than
- * CO2_CAL_DAYS days old, under the same condition as in calibrate_ask().  Today
- * is left out: during an airing the level may still be falling.  A failed try is
- * saved with its date, so the next one, a day later at the earliest, only reads
- * the days since then. */
-static void calibrate_auto(App* app, uint32_t id) {
-    NetatmoCo2Cal* cal = app->co2_cal;
+/* Whether to repeat the calibration of a module: if it is more than CO2_CAL_DAYS
+ * days old, once a day.  Returns how many days before today to search, or 0. */
+static uint8_t calibrate_due(const App* app, uint32_t id) {
+    const NetatmoCo2Cal* cal = app->co2_cal;
     while(cal < app->co2_cal + app->co2_cal_count && cal->id != id)
         cal++;
-    if(cal == app->co2_cal + app->co2_cal_count) return;
+    if(cal == app->co2_cal + app->co2_cal_count) return 0;
 
     uint32_t today = date_today();
-    if(cal->checked == today) return;
-    int32_t age = date_to_days(today) - date_to_days(cal->date);
-    if(age <= CO2_CAL_DAYS) return;
-
-    int32_t days = CO2_CAL_DAYS;
+    if(cal->checked == today) return 0;
+    if(date_to_days(today) - date_to_days(cal->date) <= CO2_CAL_DAYS) return 0;
     if(cal->checked) {
         int32_t since = date_to_days(today) - date_to_days(cal->checked);
         /* Negative if the clock was set back: then search everything. */
-        if(since > 0 && since < days) days = since;
+        if(since > 0 && since < CO2_CAL_DAYS) return since;
     }
+    return CO2_CAL_DAYS;
+}
 
-    uint32_t raw = csv_highest_raw(app, id, 1, days);
+/* Repeats a calibration under the same condition as in calibrate_answer().  A
+ * failed try is saved with its date, so the next one, a day later at the earliest,
+ * only reads the days since then. */
+static void calibrate_repeat(App* app, uint32_t id, uint32_t raw) {
+    /* It may have been deleted during the search. */
+    uint8_t days = calibrate_due(app, id);
+    if(!days) return;
+    NetatmoCo2Cal* cal = app->co2_cal;
+    while(cal->id != id)
+        cal++;
+
     uint16_t ppm = raw ? netatmo_co2_ppm(cal, raw) : 0;
     bool allowed = raw && ppm <= CO2_CAL_MAX_PPM;
     bool saved;
@@ -1283,18 +1419,36 @@ static void calibrate_auto(App* app, uint32_t id) {
         saved = calibration_store(
             app, (NetatmoCo2Cal){.id = id, .raw = raw, .ppm = NETATMO_FRESH_AIR_PPM});
     } else {
-        cal->checked = today;
+        cal->checked = date_today();
         saved = co2_cal_save(app);
     }
     FURI_LOG_I(
         TAG,
-        "%08lX calibrated %ld days ago, lowest in %ld new days %u ppm: %s%s",
+        "%08lX old calibration, lowest in %u new days %u ppm: %s%s",
         (unsigned long)id,
-        (long)age,
-        (long)days,
+        days,
         ppm,
         allowed ? "recalibrated" : "kept",
         saved ? "" : ", cannot save");
+}
+
+/* Called for each CO2 frame.  Today is left out: during an airing the level may
+ * still be falling.  If a search is running, the next frame tries again. */
+static void calibrate_auto(App* app, uint32_t id) {
+    if(app->scan_thread) return;
+    uint8_t days = calibrate_due(app, id);
+    if(days) scan_start(app, id, 1, days, true);
+}
+
+/* Called regularly: uses the result of a finished search. */
+static void scan_finish(App* app) {
+    if(!app->scan_thread || app->scan_busy) return;
+    scan_stop(app);
+    if(app->scan_auto) {
+        calibrate_repeat(app, app->scan_id, app->scan_raw);
+    } else {
+        calibrate_answer(app, app->scan_id, app->scan_raw);
+    }
 }
 
 static void calibrate_set(App* app) {
@@ -1348,6 +1502,7 @@ static void calibrate_result(DialogExResult result, void* context) {
         }
         if(app->co2_new.raw) calibrate_set(app);
     }
+    if(!app->scan_auto) scan_stop(app); /* the answer is no longer needed */
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
 }
 
@@ -1438,14 +1593,19 @@ static bool prune_now(App* app) {
     return ok;
 }
 
-/* At the start of the app.  An old calibration first gets the chance to be
- * repeated: with 7 days it would otherwise be deleted before that is due. */
+/* Called regularly after the start of the app until the old data is deleted.  An old
+ * calibration first gets the chance to be repeated: with 7 days it would otherwise
+ * be deleted before that is due. */
 static void prune_at_start(App* app) {
+    /* A file being read cannot be deleted. */
+    if(!app->prune_pending || app->scan_thread || app->history_busy) return;
     uint8_t days = prune_days[app->prune];
-    if(!days) return;
-    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
-        if(is_older(app->co2_cal[i].date, days)) calibrate_auto(app, app->co2_cal[i].id);
+    for(uint8_t i = 0; days && i < app->co2_cal_count; ++i) {
+        if(!is_older(app->co2_cal[i].date, days)) continue;
+        calibrate_auto(app, app->co2_cal[i].id);
+        if(app->scan_thread) return; /* goes on after this search */
     }
+    app->prune_pending = false;
     if(!prune_now(app)) notification_message(app->notifications, &sequence_error);
 }
 
@@ -1503,6 +1663,7 @@ static void prune_result(DialogExResult result, void* context) {
     if(result == DialogExResultRight) {
         app->prune = variable_item_get_current_value_index(app->config_prune);
         bool ok = config_save(app);
+        scan_stop(app); /* a file being read cannot be deleted */
         if(!prune_now(app)) ok = false;
         notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
     } else if(result != DialogExResultLeft) {
@@ -1513,69 +1674,6 @@ static void prune_result(DialogExResult result, void* context) {
 }
 
 /* --- History: report and trend ------------------------------------------- */
-
-/* The storage service refuses to open a file twice.  So that a new reading can
- * be saved meanwhile, the file is only open for one piece at a time. */
-static size_t csv_read_piece(App* app, const char* path, uint32_t offset, char* out, size_t size) {
-    size_t length = 0;
-    furi_mutex_acquire(app->sd_mutex, FuriWaitForever);
-    Storage* storage = furi_record_open(RECORD_STORAGE);
-    File* file = storage_file_alloc(storage);
-    if(storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING) &&
-       storage_file_seek(file, offset, true)) {
-        length = storage_file_read(file, out, size);
-    }
-    storage_file_close(file);
-    storage_file_free(file);
-    furi_record_close(RECORD_STORAGE);
-    furi_mutex_release(app->sd_mutex);
-    return length;
-}
-
-/* Where to start reading for lines from this time on; a bit too early is fine.
- * The lines are in order of time, unless the clock was changed. */
-static uint32_t csv_find_time(App* app, const char* path, uint32_t time, char* buffer) {
-    FileInfo info = {0};
-    Storage* storage = furi_record_open(RECORD_STORAGE);
-    if(storage_common_stat(storage, path, &info) != FSE_OK) info.size = 0;
-    furi_record_close(RECORD_STORAGE);
-
-    uint32_t low = 0;
-    uint32_t high = info.size;
-    while(high - low > HISTORY_PIECE && !app->history_cancel) {
-        uint32_t middle = low + (high - low) / 2;
-        size_t length = csv_read_piece(app, path, middle, buffer, HISTORY_PROBE);
-        buffer[length] = '\0';
-        const char* line = strchr(buffer, '\n');
-        uint32_t line_time;
-        if(line && netatmo_record_time(line + 1, &line_time) && line_time < time) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    return low;
-}
-
-static void csv_feed(
-    App* app,
-    const char* path,
-    uint32_t start_time,
-    NetatmoLineCallback callback,
-    void* context) {
-    char* buffer = malloc(HISTORY_PIECE + 1);
-    NetatmoLines* lines = malloc(sizeof(NetatmoLines));
-    lines->length = 0;
-    uint32_t offset = start_time ? csv_find_time(app, path, start_time, buffer) : 0;
-    while(!app->history_cancel) {
-        size_t size = csv_read_piece(app, path, offset, buffer, HISTORY_PIECE);
-        netatmo_lines_feed(lines, buffer, size, callback, context);
-        offset += size;
-        if(size < HISTORY_PIECE) break;
-    }
-    free(lines);
-    free(buffer);
-}
 
 static void report_line(const char* line, void* context) {
     App* app = context;
@@ -1611,7 +1709,7 @@ static void history_report(App* app) {
         };
         char path[48];
         csv_path(&day, path, sizeof(path));
-        csv_feed(app, path, 0, report_line, app);
+        csv_feed(app, path, 0, &app->history_cancel, report_line, app);
         app->report_files_done = i + 1;
     }
     free(dates);
@@ -1639,7 +1737,7 @@ static void history_trend(App* app) {
         char path[48];
         netatmo_time_format(day * SECONDS_PER_DAY, date, sizeof(date));
         snprintf(path, sizeof(path), APP_DATA_PATH("%.10s.csv"), date);
-        csv_feed(app, path, start, trend_line, app);
+        csv_feed(app, path, start, &app->history_cancel, trend_line, app);
     }
     if(app->history_cancel) return;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
@@ -1689,21 +1787,26 @@ static void history_start(App* app) {
     furi_thread_start(app->history_thread);
 }
 
-static void
-    format_metric(NetatmoMetric metric, int32_t tenths, bool fahrenheit, char* out, size_t size) {
-    if(metric == NetatmoMetricTemp && fahrenheit) tenths = tenths * 9 / 5 + 320;
-    if(metric == NetatmoMetricTemp || metric == NetatmoMetricWind) {
-        uint32_t value = tenths < 0 ? -tenths : tenths;
-        snprintf(
-            out,
-            size,
-            "%s%lu.%lu",
-            tenths < 0 ? "-" : "",
-            (unsigned long)(value / 10),
-            (unsigned long)(value % 10));
-    } else {
-        snprintf(out, size, "%ld", (long)((tenths + 5) / 10));
+static void format_metric(
+    NetatmoMetric metric,
+    int32_t tenths,
+    bool fahrenheit,
+    bool whole,
+    char* out,
+    size_t size) {
+    if(metric == NetatmoMetricTemp && fahrenheit) tenths = netatmo_tenths_fahrenheit(tenths);
+    if(whole || metric == NetatmoMetricCo2 || metric == NetatmoMetricHumidity) {
+        snprintf(out, size, "%ld", (long)netatmo_tenths_round(tenths));
+        return;
     }
+    uint32_t value = tenths < 0 ? -tenths : tenths;
+    snprintf(
+        out,
+        size,
+        "%s%lu.%lu",
+        tenths < 0 ? "-" : "",
+        (unsigned long)(value / 10),
+        (unsigned long)(value % 10));
 }
 
 /* --- Report screen --- */
@@ -1810,7 +1913,7 @@ static void draw_report_values(Canvas* canvas, const App* app, const NetatmoRepo
         canvas_draw_str(canvas, 2, y, i == NetatmoMetricTemp && fahrenheit ? "Temp F" : labels[i]);
         const int32_t values[] = {stats->min, netatmo_stats_average(stats), stats->max};
         for(uint8_t k = 0; k < 3; ++k) {
-            format_metric(i, values[k], fahrenheit, line, sizeof(line));
+            format_metric(i, values[k], fahrenheit, false, line, sizeof(line));
             canvas_draw_str_aligned(canvas, 74 + k * 26, y, AlignRight, AlignBottom, line);
         }
     }
@@ -1890,8 +1993,8 @@ static bool report_input_callback(InputEvent* event, void* context) {
 
 static const uint8_t trend_hours[] = {1, 3, 6, 12, 24};
 
-/* (Re)load the selected module if it or the time span changed, or if the graph
- * can move on by a column. */
+/* (Re)load the selected module if it or the time span changed, soon after a new
+ * reading of it was saved, or if the graph can move on by a column. */
 static void trend_update(App* app) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     uint32_t id = app->sensor_count ? app->sensors[app->selected].data.id : 0;
@@ -1900,12 +2003,14 @@ static void trend_update(App* app) {
     if(id == app->trend_id && span == app->trend_span) {
         uint32_t interval = span / NETATMO_TREND_COLUMNS;
         if(interval < 30) interval = 30;
+        if(app->trend_dirty) interval = 10;
         if(app->history_busy || furi_get_tick() - app->trend_started < interval * 1000) return;
     }
     history_stop(app);
     app->trend_id = id;
     app->trend_span = span;
     app->trend_started = furi_get_tick();
+    app->trend_dirty = false;
     DateTime now;
     furi_hal_rtc_get_datetime(&now);
     uint32_t time = netatmo_time(now.year, now.month, now.day, now.hour, now.minute, now.second);
@@ -1941,6 +2046,8 @@ static void trend_close(App* app) {
 
 static void tick_event_callback(void* context) {
     App* app = context;
+    scan_finish(app);
+    prune_at_start(app);
     if(app->trend) trend_update(app);
 }
 
@@ -1999,12 +2106,11 @@ static void draw_trend_metric(
     char lowest[16];
     char highest[16];
     char text[36];
-    format_metric(metric, data->stats.min, fahrenheit, lowest, sizeof(lowest));
-    format_metric(metric, data->stats.max, fahrenheit, highest, sizeof(highest));
-    if(strlen(lowest) + strlen(highest) > 8) {
-        /* Too wide, e.g. -12.3/-10.1: without decimals */
-        lowest[strcspn(lowest, ".")] = '\0';
-        highest[strcspn(highest, ".")] = '\0';
+    /* Too wide, e.g. -12.3/-10.1: without decimals */
+    for(uint8_t whole = 0; whole < 2; ++whole) {
+        format_metric(metric, data->stats.min, fahrenheit, whole, lowest, sizeof(lowest));
+        format_metric(metric, data->stats.max, fahrenheit, whole, highest, sizeof(highest));
+        if(strlen(lowest) + strlen(highest) <= 8) break;
     }
     snprintf(text, sizeof(text), "%s/%s", lowest, highest);
     canvas_set_custom_u8g2_font(canvas, u8g2_font_tom_thumb_4x6_tr);
@@ -2016,7 +2122,7 @@ static void draw_trend_metric(
     uint8_t y = top + MIN(height, 15);
     canvas_draw_str_aligned(canvas, 127, y, AlignRight, AlignBottom, unit);
     uint8_t unit_width = canvas_string_width(canvas, unit);
-    format_metric(metric, data->last, fahrenheit, text, sizeof(text));
+    format_metric(metric, data->last, fahrenheit, false, text, sizeof(text));
     canvas_set_font(canvas, FontSecondary);
     canvas_draw_str_aligned(canvas, 126 - unit_width, y, AlignRight, AlignBottom, text);
     canvas_set_color(canvas, ColorBlack);
@@ -2198,6 +2304,7 @@ static uint8_t oldest_sensor(const App* app) {
 /* True if the ID was received before; otherwise it is remembered.  There is
  * room for as many IDs as devices, since they take turns on the air. */
 static bool confirm_id(App* app, uint32_t id) {
+    if(!id) return false; /* marks a free entry, and no device has it */
     for(uint8_t i = 0; i < SENSOR_MAX; ++i) {
         if(app->unconfirmed[i] == id) {
             app->unconfirmed[i] = 0;
@@ -2304,27 +2411,112 @@ static void co2_alarm(App* app, uint32_t id) {
     notification_message(app->notifications, &sequence_co2_beep);
 }
 
-/* Append a full or undocumented frame to today's CSV file.  The file is closed
- * after every line, so that nothing is lost when the app or the power goes. */
+/* The file is closed after every line, so that nothing is lost when the app or the
+ * power goes. */
+static bool csv_write(App* app, const CsvRow* row) {
+    char path[48];
+    csv_path(&row->time, path, sizeof(path));
+    furi_mutex_acquire(app->sd_mutex, FuriWaitForever);
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    bool ok = storage_file_open(file, path, FSAM_READ_WRITE, FSOM_OPEN_APPEND);
+    if(ok) {
+        uint64_t end = storage_file_size(file);
+        const char* before = "";
+        if(!end) {
+            before = NETATMO_CSV_HEADER;
+        } else {
+            /* A line cut off by a power loss must not swallow this one. */
+            char last = 0;
+            ok = storage_file_seek(file, end - 1, true) &&
+                 storage_file_read(file, &last, 1) == 1 && storage_file_seek(file, end, true);
+            if(last != '\n') before = "\n";
+        }
+        size_t size = strlen(before);
+        if(ok && size) ok = storage_file_write(file, before, size) == size;
+        size = strlen(row->line);
+        if(ok) ok = storage_file_write(file, row->line, size) == size;
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    furi_mutex_release(app->sd_mutex);
+    if(!ok) FURI_LOG_W(TAG, "Cannot write %s", path);
+    return ok;
+}
+
+/* Call with app->mutex held. */
+static void csv_drop(App* app, uint8_t index) {
+    free(app->csv_waiting[index].line);
+    app->csv_waiting_count--;
+    memmove(
+        &app->csv_waiting[index],
+        &app->csv_waiting[index + 1],
+        (app->csv_waiting_count - index) * sizeof(CsvRow));
+}
+
+/* Saves the waiting readings in order.  This has its own thread because it can take
+ * long: while the file is copied over USB, for example, opening it waits. */
+static int32_t csv_thread_callback(void* context) {
+    App* app = context;
+    bool running;
+    do {
+        running = app->csv_running; /* once more after the end */
+        for(;;) {
+            furi_mutex_acquire(app->mutex, FuriWaitForever);
+            bool any = app->csv_waiting_count > 0;
+            CsvRow row = app->csv_waiting[0]; /* csv_append() leaves the first one alone */
+            furi_mutex_release(app->mutex);
+            if(!any || !csv_write(app, &row)) break;
+
+            furi_mutex_acquire(app->mutex, FuriWaitForever);
+            csv_drop(app, 0);
+            app->csv_rows++;
+            furi_mutex_release(app->mutex);
+            if(row.id == app->trend_id) app->trend_dirty = true;
+        }
+        if(running) furi_thread_flags_wait(1, FuriFlagWaitAny, CSV_RETRY_MS);
+    } while(running);
+    return 0;
+}
+
+static void csv_start(App* app) {
+    app->csv_running = true;
+    app->csv_thread = furi_thread_alloc_ex("NetatmoCsv", 2048, csv_thread_callback, app);
+    furi_thread_start(app->csv_thread);
+}
+
+static void csv_wake(App* app) {
+    furi_thread_flags_set(furi_thread_get_id(app->csv_thread), 1);
+}
+
+static void csv_stop(App* app) {
+    app->csv_running = false;
+    csv_wake(app);
+    furi_thread_join(app->csv_thread);
+    furi_thread_free(app->csv_thread);
+    while(app->csv_waiting_count)
+        csv_drop(app, 0);
+}
+
+/* Add a full or undocumented frame to today's CSV file. */
 static void csv_append(App* app, const RxFrame* frame) {
     const NetatmoReading* reading = &frame->reading;
     if(!(reading->fields & NetatmoFieldBattery) && reading->kind != NetatmoKindOther) return;
 
-    DateTime now;
-    furi_hal_rtc_get_datetime(&now);
-    char path[48];
-    csv_path(&now, path, sizeof(path));
+    CsvRow row = {.id = reading->id, .tick = furi_get_tick()};
+    furi_hal_rtc_get_datetime(&row.time);
     char time[32];
     snprintf(
         time,
         sizeof(time),
         "%04u-%02u-%02u %02u:%02u:%02u",
-        (unsigned)now.year,
-        (unsigned)now.month,
-        (unsigned)now.day,
-        (unsigned)now.hour,
-        (unsigned)now.minute,
-        (unsigned)now.second);
+        (unsigned)row.time.year,
+        (unsigned)row.time.month,
+        (unsigned)row.time.day,
+        (unsigned)row.time.hour,
+        (unsigned)row.time.minute,
+        (unsigned)row.time.second);
 
     uint16_t ppm = 0;
     for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
@@ -2333,32 +2525,29 @@ static void csv_append(App* app, const RxFrame* frame) {
         }
     }
     char line[256];
-    bool ok = netatmo_csv_row(reading, time, ppm, frame->rssi, line, sizeof(line));
-
-    if(ok) {
-        furi_mutex_acquire(app->sd_mutex, FuriWaitForever);
-        Storage* storage = furi_record_open(RECORD_STORAGE);
-        File* file = storage_file_alloc(storage);
-        ok = storage_file_open(file, path, FSAM_WRITE, FSOM_OPEN_APPEND);
-        if(ok && storage_file_size(file) == 0) {
-            const size_t size = strlen(NETATMO_CSV_HEADER);
-            ok = storage_file_write(file, NETATMO_CSV_HEADER, size) == size;
-        }
-        if(ok) {
-            const size_t size = strlen(line);
-            ok = storage_file_write(file, line, size) == size;
-        }
-        storage_file_close(file);
-        storage_file_free(file);
-        furi_record_close(RECORD_STORAGE);
-        furi_mutex_release(app->sd_mutex);
-    }
-    if(!ok) FURI_LOG_W(TAG, "Cannot write %s", path);
+    if(!netatmo_csv_row(reading, time, ppm, frame->rssi, line, sizeof(line))) return;
+    row.line = strdup(line);
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    app->csv_failed = !ok;
-    if(ok) app->csv_rows++;
+    /* Full: give up the oldest, except the first one, which is being saved. */
+    if(app->csv_waiting_count == CSV_WAITING_MAX) csv_drop(app, 1);
+    app->csv_waiting[app->csv_waiting_count++] = row;
     furi_mutex_release(app->mutex);
+    csv_wake(app);
+}
+
+/* A reading that looks like one of an outdoor module can come from an indoor one with
+ * nearly empty batteries.  That one was seen as an indoor module before. */
+static void correct_kind(const App* app, NetatmoReading* reading) {
+    bool indoor = false;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        const NetatmoReading* known = &app->sensors[i].data;
+        if(known->id == reading->id && known->kind == NetatmoKindIndoor) indoor = true;
+    }
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(app->co2_cal[i].id == reading->id) indoor = true;
+    }
+    if(indoor) netatmo_as_indoor(reading);
 }
 
 static bool custom_event_callback(void* context, uint32_t event) {
@@ -2367,6 +2556,7 @@ static bool custom_event_callback(void* context, uint32_t event) {
 
     RxFrame frame;
     while(furi_message_queue_get(app->rx_queue, &frame, 0) == FuriStatusOk) {
+        correct_kind(app, &frame.reading);
         if(apply_frame(app, &frame)) {
             notification_message(app->notifications, &sequence_blink_green_100);
         }
@@ -2432,7 +2622,7 @@ static void cc1101_read_rx_fifo(uint8_t* data, uint8_t size) {
 static void radio_restart_rx(App* app) {
     furi_hal_subghz_idle();
     furi_hal_subghz_flush_rx();
-    netatmo_stream_reset(&app->stream);
+    netatmo_stream_restart(&app->stream);
     furi_hal_subghz_rx();
 }
 
@@ -2790,7 +2980,7 @@ static App* app_alloc(void) {
     view_dispatcher_set_custom_event_callback(app->dispatcher, custom_event_callback);
     view_dispatcher_add_view(app->dispatcher, ViewIdMain, app->view_main);
     view_dispatcher_set_tick_event_callback(
-        app->dispatcher, tick_event_callback, furi_ms_to_ticks(1000));
+        app->dispatcher, tick_event_callback, furi_ms_to_ticks(250));
     view_dispatcher_add_view(app->dispatcher, ViewIdDetail, app->view_detail);
     view_dispatcher_add_view(app->dispatcher, ViewIdReport, app->view_report);
     view_dispatcher_add_view(app->dispatcher, ViewIdTrend, app->view_trend);
@@ -2805,7 +2995,8 @@ static App* app_alloc(void) {
      * tens of milliseconds and nothing repaints until the 500 ms timer tick,
      * so switching first paints "radio error" for about half a second. */
     co2_cal_load(app);
-    prune_at_start(app);
+    app->prune_pending = true;
+    csv_start(app);
     radio_start(app);
 
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
@@ -2821,6 +3012,8 @@ static void app_free(App* app) {
     furi_timer_free(app->timer);
 
     radio_stop(app);
+    scan_stop(app);
+    csv_stop(app);
     if(app->report) report_close(app);
     if(app->trend) trend_close(app);
 

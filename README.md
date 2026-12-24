@@ -118,7 +118,9 @@ Flipper's clock. Columns: time, ID, type, temperature, humidity, CO2 (ppm and
 raw), wind speed and direction, battery, link, RSSI, and the raw bytes of
 undocumented frames. A field is empty when that frame did not contain the value;
 CO2 comes only every few minutes. The app must be open to record. The bottom of
-the list shows how many readings were saved, or `SD card error`.
+the list shows how many readings were saved. If the file cannot be written, for
+example while it is copied over USB, it shows how many are *not saved*: the last
+32 of them are kept and saved as soon as possible, but not after the app is closed.
 
 ### Trends
 

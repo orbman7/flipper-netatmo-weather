@@ -123,6 +123,10 @@ float netatmo_fahrenheit(float celsius);
  * the CRC is wrong or a value is impossible, e.g. a battery at 49 V. */
 bool netatmo_decode_frame(const uint8_t* frame, size_t size, NetatmoReading* out);
 
+/* For a frame from a module known to be an indoor one.  With nearly empty batteries
+ * (below 3.5 V) its frames without CO2 look like those of an outdoor module. */
+void netatmo_as_indoor(NetatmoReading* reading);
+
 /*
  * Where to insert a new device in a list grouped by station (same sync word):
  * the base first, then its modules by ID.  A new station goes to the end.
@@ -186,6 +190,8 @@ typedef struct {
 typedef void (*NetatmoFrameCallback)(const NetatmoReading* reading, void* context);
 
 void netatmo_stream_reset(NetatmoStream* stream);
+/* After a gap in the data: drops incomplete frames, keeps the learned sync word. */
+void netatmo_stream_restart(NetatmoStream* stream);
 
 /* Feed demodulated bytes at any bit alignment (MSB first). */
 void netatmo_stream_feed(

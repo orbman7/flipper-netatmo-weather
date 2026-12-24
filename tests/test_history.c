@@ -3,6 +3,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -196,6 +197,18 @@ int main(int argc, char** argv) {
     assert(many.count == 10 && !many.full);
     for(uint8_t i = 0; i < 10; ++i)
         assert(many.modules[i].id == 0x01000000u + i && many.modules[i].records == 2);
+
+    /* Fahrenheit as on the other screens, and whole numbers without "-0" */
+    for(int32_t tenths = -600; tenths <= 900; ++tenths) {
+        char expected[16], text[16];
+        snprintf(expected, sizeof(expected), "%.1f", (double)netatmo_fahrenheit(tenths * 0.1f));
+        int32_t f = netatmo_tenths_fahrenheit(tenths);
+        snprintf(
+            text, sizeof(text), "%s%d.%d", f < 0 ? "-" : "", abs((int)f) / 10, abs((int)f) % 10);
+        assert(!strcmp(text, expected));
+    }
+    assert(netatmo_tenths_round(-4) == 0 && netatmo_tenths_round(-5) == -1);
+    assert(netatmo_tenths_round(4) == 0 && netatmo_tenths_round(125) == 13);
 
     /* Trend */
     static NetatmoTrend trend;

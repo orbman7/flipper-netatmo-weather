@@ -189,6 +189,14 @@ static int32_t rounded_average(int64_t sum, uint32_t count) {
     return (int32_t)((sum < 0 ? sum - half : sum + half) / (int64_t)count);
 }
 
+int32_t netatmo_tenths_round(int32_t tenths) {
+    return (tenths + (tenths < 0 ? -5 : 5)) / 10;
+}
+
+int32_t netatmo_tenths_fahrenheit(int32_t celsius) {
+    return netatmo_tenths_round(celsius * 18) + 320;
+}
+
 int32_t netatmo_stats_average(const NetatmoStats* stats) {
     return rounded_average(stats->sum, stats->count);
 }

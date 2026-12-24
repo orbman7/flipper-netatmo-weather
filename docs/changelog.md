@@ -21,3 +21,8 @@ v1.0:
 - Left opens Config only from the first list reading. From the others it goes back one reading.
 - Adds a trend screen (Right on the detail page) with graphs of the last 1, 3, 6, 12 or 24 hours. Left/Right on the detail page no longer change the device; use Up/Down.
 - Adds a history report to Config: records, first and last time, lowest, average and highest values of each module, its strongest signal and its CO2 calibration.
+- Readings are kept and saved later while the CSV file is in use. Before, the app stood still until the file was free.
+- The search for a calibration value runs in the background, also before old data is deleted at the start.
+- The trends show a new reading within seconds, also for the longer times, and the same rounding in °F as the other screens.
+- An indoor module with nearly empty batteries is no longer shown as an outdoor module.
+- A line cut off by a power loss no longer spoils the next one.

@@ -166,6 +166,12 @@ int main(int argc, char** argv) {
         assert(m->last == netatmo_time(2026, 12, 24, 11, 0, 0));
         const NetatmoStats* t = &m->stats[NetatmoMetricTemp];
         assert(t->min == -10 && t->max == 210 && netatmo_stats_average(t) == 133);
+        assert(t->max_time == netatmo_time(2026, 12, 24, 11, 0, 0) && t->min_time == m->first);
+        assert(m->strongest_time == netatmo_time(2026, 12, 24, 11, 0, 0));
+        NetatmoOverview all;
+        netatmo_report_overview(&report, &all);
+        assert(all.modules == 1 && all.unknown == 1 && !all.bases);
+        assert(all.first == m->first && all.last == m->last && all.records == m->records + 1);
         assert(m->stats[NetatmoMetricCo2].count == 1 && m->stats[NetatmoMetricWind].count == 0);
         assert(netatmo_stats_average(&m->stats[NetatmoMetricWind]) == 0);
     }
@@ -231,6 +237,28 @@ int main(int argc, char** argv) {
     r.co2_raw = 199000;
     netatmo_fresh_air_add(&air, &r);
     assert(air.raw == 148500); /* the last one alone */
+
+    /* The first time of a value, whatever the order */
+    {
+        static NetatmoReport report;
+        memset(&r, 0, sizeof(r));
+        r.id = 5;
+        r.metrics = 1 << NetatmoMetricTemp;
+        static const uint32_t order[] = {300, 100, 200};
+        for(uint8_t i = 0; i < 3; ++i) {
+            r.time = order[i];
+            r.rssi = -50;
+            netatmo_report_add(&report, &r);
+        }
+        const NetatmoStats* t = &report.modules[0].stats[NetatmoMetricTemp];
+        assert(t->min_time == 100 && t->max_time == 100);
+        assert(report.modules[0].strongest_time == 100);
+        char pretty[24];
+        netatmo_time_pretty(netatmo_time(2028, 2, 29, 8, 5, 59), false, pretty, sizeof(pretty));
+        assert(!strcmp(pretty, "29 Feb 08:05"));
+        netatmo_time_pretty(netatmo_time(2026, 12, 1, 23, 59, 0), true, pretty, sizeof(pretty));
+        assert(!strcmp(pretty, "01 Dec 2026 23:59"));
+    }
 
     /* Trend */
     static NetatmoTrend trend;

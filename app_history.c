@@ -42,6 +42,7 @@ static void history_report(App* app) {
     }
     free(dates);
     netatmo_report_finish(app->report);
+    netatmo_report_overview(app->report, &app->report_overview);
     if(app->history_cancel) return;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     app->report_ready = true;
@@ -147,7 +148,7 @@ void report_open(App* app) {
     app->report_files = 0;
     app->report_files_done = 0;
     app->report_module = 0;
-    app->report_details = false;
+    app->report_page = 0;
     furi_mutex_release(app->mutex);
     history_start(app);
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdReport);
@@ -162,86 +163,165 @@ void report_close(App* app) {
     free(report);
 }
 
-/* Second page: the signal, and the calibration of a CO2 module */
-static void
-    draw_report_details(Canvas* canvas, const App* app, const NetatmoReportModule* module) {
-    char line[40];
-    if(module->strongest) {
-        snprintf(line, sizeof(line), "Strongest signal: %d dBm", module->strongest);
-    } else {
-        snprintf(line, sizeof(line), "Strongest signal: unknown");
-    }
-    canvas_draw_str(canvas, 2, 22, line);
-    if(module->kind != NetatmoKindIndoor) return;
+/* The pages of a module: a summary, one for each kind of value it has, and the
+ * calibration of a CO2 module. */
+typedef enum {
+    ReportPageSummary,
+    ReportPageMetric, /* + NetatmoMetric */
+    ReportPageCalibration = ReportPageMetric + NetatmoMetricCount,
+    ReportPageCount,
+} ReportPage;
 
+static bool report_has_page(const NetatmoReportModule* module, uint8_t page) {
+    if(page == ReportPageSummary) return true;
+    if(page == ReportPageCalibration) return module->kind == NetatmoKindIndoor;
+    return module->stats[page - ReportPageMetric].count > 0;
+}
+
+static void draw_report_overview(Canvas* canvas, const App* app) {
+    const NetatmoOverview* all = &app->report_overview;
+    char line[40];
+    char time[24];
+    canvas_draw_str(canvas, 2, 10, "History");
+    canvas_set_font(canvas, FontSecondary);
+    uint16_t days = app->report_files;
+    snprintf(line, sizeof(line), "%u day%s", days, days == 1 ? "" : "s");
+    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, line);
+    canvas_draw_line(canvas, 0, 13, 127, 13);
+
+    canvas_draw_str(canvas, 2, 24, "From");
+    netatmo_time_pretty(all->first, true, time, sizeof(time));
+    canvas_draw_str(canvas, 30, 24, time);
+    canvas_draw_str(canvas, 2, 34, "To");
+    netatmo_time_pretty(all->last, true, time, sizeof(time));
+    canvas_draw_str(canvas, 30, 34, time);
+    int length =
+        snprintf(line, sizeof(line), "%u module%s", all->modules, all->modules == 1 ? "" : "s");
+    if(all->bases) {
+        length += snprintf(
+            line + length,
+            sizeof(line) - length,
+            ", %u base%s",
+            all->bases,
+            all->bases == 1 ? "" : "s");
+    }
+    if(all->unknown) {
+        snprintf(line + length, sizeof(line) - length, ", %u other", all->unknown);
+    }
+    canvas_draw_str(canvas, 2, 47, line);
+    snprintf(line, sizeof(line), "%lu records", (unsigned long)all->records);
+    canvas_draw_str(canvas, 2, 57, line);
+    /* More below */
+    for(uint8_t i = 0; i < 4; ++i)
+        canvas_draw_line(canvas, 120 - i, 60 - i, 120 + i, 60 - i);
+}
+
+static void draw_report_summary(Canvas* canvas, const NetatmoReportModule* module) {
+    char line[40];
+    char time[24];
+    canvas_draw_str(canvas, 2, 24, "First");
+    netatmo_time_pretty(module->first, true, time, sizeof(time));
+    canvas_draw_str(canvas, 30, 24, time);
+    canvas_draw_str(canvas, 2, 34, "Last");
+    netatmo_time_pretty(module->last, true, time, sizeof(time));
+    canvas_draw_str(canvas, 30, 34, time);
+    snprintf(line, sizeof(line), "%lu records", (unsigned long)module->records);
+    canvas_draw_str(canvas, 2, 44, line);
+    for(uint8_t i = 0; i < NetatmoMetricCount; ++i) {
+        if(!module->stats[i].count) continue;
+        canvas_draw_str_aligned(canvas, 126, 44, AlignRight, AlignBottom, "Values >");
+        break;
+    }
+    if(!module->strongest) return;
+    canvas_draw_str(canvas, 2, 54, "Strongest signal (closest):");
+    netatmo_time_pretty(module->strongest_time, false, time, sizeof(time));
+    snprintf(line, sizeof(line), "%d dBm,  %s", module->strongest, time);
+    canvas_draw_str(canvas, 2, 63, line);
+}
+
+/* CO2 calibration of a module */
+static void
+    draw_report_calibration(Canvas* canvas, const App* app, const NetatmoReportModule* module) {
+    char line[40];
     const NetatmoCo2Cal* cal = NULL;
     for(uint8_t i = 0; i < app->history_cal_count; ++i) {
         if(app->history_cal[i].id == module->id) cal = &app->history_cal[i];
     }
     if(!cal) {
-        canvas_draw_str(canvas, 2, 34, "CO2 is not calibrated.");
-        canvas_draw_str(canvas, 2, 44, "There are no ppm values yet.");
-        canvas_draw_str(canvas, 2, 54, "See CO2 calib. in Config.");
+        canvas_draw_str(canvas, 2, 26, "CO2 is not calibrated.");
+        canvas_draw_str(canvas, 2, 38, "There are no ppm values yet.");
+        canvas_draw_str(canvas, 2, 50, "See CO2 calib. in Config.");
         return;
     }
     char date[20];
     format_date(cal->date, date, sizeof(date));
     snprintf(line, sizeof(line), "CO2 calibrated: %s", date);
-    canvas_draw_str(canvas, 2, 30, line);
+    canvas_draw_str(canvas, 2, 24, line);
     snprintf(
         line,
         sizeof(line),
         "Reference: %u ppm%s",
         cal->ppm,
         cal->ppm == NETATMO_FRESH_AIR_PPM ? " (fresh air)" : "");
-    canvas_draw_str(canvas, 2, 38, line);
+    canvas_draw_str(canvas, 2, 34, line);
     snprintf(line, sizeof(line), "at raw value: %lu", (unsigned long)cal->raw);
-    canvas_draw_str(canvas, 2, 46, line);
+    canvas_draw_str(canvas, 2, 43, line);
     /* calibrate_auto() waits until it is more than CO2_CAL_DAYS days old. */
     uint32_t due = netatmo_time(
         cal->date / 10000, cal->date / 100 % 100, cal->date % 100 + CO2_CAL_DAYS + 1, 0, 0, 0);
     netatmo_time_format(due, date, sizeof(date));
     snprintf(line, sizeof(line), "Automatic from: %.10s", date);
-    canvas_draw_str(canvas, 2, 54, line);
+    canvas_draw_str(canvas, 2, 53, line);
     if(cal->checked) {
         format_date(cal->checked, date, sizeof(date));
     } else {
         snprintf(date, sizeof(date), "none");
     }
     snprintf(line, sizeof(line), "Last failed try: %s", date);
-    canvas_draw_str(canvas, 2, 62, line);
+    canvas_draw_str(canvas, 2, 63, line);
 }
 
-static void draw_report_values(Canvas* canvas, const App* app, const NetatmoReportModule* module) {
+/* Highest, average and lowest value, and when */
+static void draw_report_metric(
+    Canvas* canvas,
+    const App* app,
+    const NetatmoReportModule* module,
+    NetatmoMetric metric) {
+    static const char* const titles[] = {"Temperature", "CO2", "Humidity", "Wind speed"};
+    static const char* const units[] = {"C", "ppm", "%", "km/h"};
+    static const char* const names[] = {"max", "avg", "min"};
+    const NetatmoStats* stats = &module->stats[metric];
+    const int32_t values[] = {stats->max, netatmo_stats_average(stats), stats->min};
+    const uint32_t times[] = {stats->max_time, 0, stats->min_time};
+    bool fahrenheit = metric == NetatmoMetricTemp && app->fahrenheit;
     char line[40];
-    char time[20];
-    netatmo_time_format(module->first, time, sizeof(time));
-    snprintf(line, sizeof(line), "First: %s", time);
-    canvas_draw_str(canvas, 2, 22, line);
-    netatmo_time_format(module->last, time, sizeof(time));
-    snprintf(line, sizeof(line), "Last: %s", time);
-    canvas_draw_str(canvas, 2, 30, line);
-    snprintf(line, sizeof(line), "%lu rec.", (unsigned long)module->records);
-    canvas_draw_str(canvas, 2, 38, line);
+    snprintf(line, sizeof(line), "%s, %s", titles[metric], fahrenheit ? "F" : units[metric]);
+    canvas_draw_str(canvas, 2, 24, line);
+    for(uint8_t i = 0; i < 3; ++i) {
+        uint8_t y = 37 + i * 12;
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str(canvas, 2, y, names[i]);
+        if(times[i]) {
+            netatmo_time_pretty(times[i], false, line, sizeof(line));
+            canvas_draw_str_aligned(canvas, 126, y, AlignRight, AlignBottom, line);
+        }
+        canvas_set_font(canvas, FontPrimary);
+        format_metric(metric, values[i], app->fahrenheit, false, line, sizeof(line));
+        canvas_draw_str(canvas, 26, y, line);
+    }
+}
 
-    static const char* const labels[] = {"Temp C", "CO2 ppm", "Hum %", "Wind km/h"};
-    uint8_t y = 38;
-    for(uint8_t i = 0; i < NetatmoMetricCount; ++i) {
-        const NetatmoStats* stats = &module->stats[i];
-        if(!stats->count) continue;
-        if(y == 38) {
-            canvas_draw_str_aligned(canvas, 74, 38, AlignRight, AlignBottom, "min");
-            canvas_draw_str_aligned(canvas, 100, 38, AlignRight, AlignBottom, "avg");
-            canvas_draw_str_aligned(canvas, 126, 38, AlignRight, AlignBottom, "max");
+/* One dot for each page, the current one larger.  This place is free on all pages. */
+static void draw_report_dots(Canvas* canvas, const NetatmoReportModule* module, uint8_t current) {
+    uint8_t x = 124;
+    for(uint8_t page = ReportPageCount; page > 0; --page) {
+        if(!report_has_page(module, page - 1)) continue;
+        if(page - 1 == current) {
+            canvas_draw_box(canvas, x, 40, 3, 3);
+        } else {
+            canvas_draw_dot(canvas, x + 1, 41);
         }
-        y += 8;
-        bool fahrenheit = app->fahrenheit;
-        canvas_draw_str(canvas, 2, y, i == NetatmoMetricTemp && fahrenheit ? "Temp F" : labels[i]);
-        const int32_t values[] = {stats->min, netatmo_stats_average(stats), stats->max};
-        for(uint8_t k = 0; k < 3; ++k) {
-            format_metric(i, values[k], fahrenheit, false, line, sizeof(line));
-            canvas_draw_str_aligned(canvas, 74 + k * 26, y, AlignRight, AlignBottom, line);
-        }
+        x -= 5;
     }
 }
 
@@ -267,26 +347,31 @@ void draw_report(Canvas* canvas, void* context) {
         if(files) canvas_draw_box(canvas, 14, 43, 100 * done / files, 7);
     } else if(!report->count) {
         canvas_draw_str_aligned(canvas, 64, 36, AlignCenter, AlignBottom, "No saved readings");
+    } else if(!app->report_module) {
+        draw_report_overview(canvas, app);
     } else {
-        const NetatmoReportModule* module = &report->modules[app->report_module];
+        const NetatmoReportModule* module = &report->modules[app->report_module - 1];
+        uint8_t page = app->report_page;
         snprintf(line, sizeof(line), "%08lX", (unsigned long)module->id);
         canvas_draw_str(canvas, 2, 10, line);
         canvas_set_font(canvas, FontSecondary);
         snprintf(
             line,
             sizeof(line),
-            "%s %u/%u%s%s",
+            "%s %u/%u%s",
             netatmo_kind_name(module->kind),
-            app->report_module + 1,
+            app->report_module,
             report->count,
-            report->full ? "+" : "",
-            app->report_details ? " <" : " >");
+            report->full ? "+" : "");
         canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, line);
         canvas_draw_line(canvas, 0, 13, 127, 13);
-        if(app->report_details) {
-            draw_report_details(canvas, app, module);
+        if(page != ReportPageSummary) draw_report_dots(canvas, module, page);
+        if(page == ReportPageSummary) {
+            draw_report_summary(canvas, module);
+        } else if(page == ReportPageCalibration) {
+            draw_report_calibration(canvas, app, module);
         } else {
-            draw_report_values(canvas, app, module);
+            draw_report_metric(canvas, app, module, page - ReportPageMetric);
         }
     }
     furi_mutex_release(app->mutex);
@@ -305,10 +390,32 @@ bool report_input_callback(InputEvent* event, void* context) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     uint8_t count = app->report && app->report_ready ? app->report->count : 0;
     if(count) {
-        if(event->key == InputKeyUp) app->report_module = (app->report_module + count - 1) % count;
-        if(event->key == InputKeyDown) app->report_module = (app->report_module + 1) % count;
-        if(event->key == InputKeyLeft) app->report_details = false;
-        if(event->key == InputKeyRight) app->report_details = true;
+        /* The overview comes first. */
+        uint8_t screens = count + 1;
+        uint8_t module = app->report_module;
+        uint8_t page = app->report_page;
+        if(event->key == InputKeyUp) module = (module + screens - 1) % screens;
+        if(event->key == InputKeyDown) module = (module + 1) % screens;
+        if(module) {
+            const NetatmoReportModule* shown = &app->report->modules[module - 1];
+            if(event->key == InputKeyRight) {
+                do {
+                    page++;
+                } while(page < ReportPageCount && !report_has_page(shown, page));
+                if(page == ReportPageCount) page = app->report_page;
+            }
+            if(event->key == InputKeyLeft && page) {
+                do {
+                    page--;
+                } while(!report_has_page(shown, page));
+            }
+            /* The same page of another module, if it has that */
+            if(!report_has_page(shown, page)) page = ReportPageSummary;
+        } else {
+            page = ReportPageSummary;
+        }
+        app->report_module = module;
+        app->report_page = page;
     }
     furi_mutex_release(app->mutex);
     refresh_view(app->view_report);

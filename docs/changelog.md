@@ -4,6 +4,7 @@ Unreleased:
 - An arrow marks the module with the strongest signal at the Flipper.
 - Devices not heard for 5 minutes move below the active ones.
 - Saves a row for each base station every 10 minutes, with its signal and its modules.
+- The history report starts with an overview and shows when the highest and lowest values and the strongest signal were received.
 - The setting "Delete after" is now called "Purge after".
 
 v1.0:

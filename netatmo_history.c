@@ -46,6 +46,19 @@ void netatmo_time_format(uint32_t time, char* out, size_t size) {
         (unsigned)(minutes % 60));
 }
 
+void netatmo_time_pretty(uint32_t time, bool year, char* out, size_t size) {
+    static const char months[12][4] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    char text[24]; /* 2026-12-24 08:15 */
+    netatmo_time_format(time, text, sizeof(text));
+    uint8_t month = (uint8_t)((text[5] - '0') * 10 + text[6] - '1');
+    if(year) {
+        snprintf(out, size, "%.2s %s %.4s %s", &text[8], months[month % 12], text, &text[11]);
+    } else {
+        snprintf(out, size, "%.2s %s %s", &text[8], months[month % 12], &text[11]);
+    }
+}
+
 bool netatmo_record_time(const char* line, uint32_t* time) {
     static const char pattern[] = "0000-00-00 00:00:00,";
     int part[6] = {0};
@@ -183,9 +196,16 @@ void netatmo_lines_feed(
     }
 }
 
-static void stats_add(NetatmoStats* stats, int32_t value) {
-    if(!stats->count || value < stats->min) stats->min = value;
-    if(!stats->count || value > stats->max) stats->max = value;
+/* The files come in any order, so the first time of a value is searched, too. */
+static void stats_add(NetatmoStats* stats, int32_t value, uint32_t time) {
+    if(!stats->count || value < stats->min || (value == stats->min && time < stats->min_time)) {
+        stats->min = value;
+        stats->min_time = time;
+    }
+    if(!stats->count || value > stats->max || (value == stats->max && time < stats->max_time)) {
+        stats->max = value;
+        stats->max_time = time;
+    }
     stats->sum += value;
     stats->count++;
 }
@@ -230,6 +250,23 @@ void netatmo_report_finish(NetatmoReport* report) {
     }
 }
 
+void netatmo_report_overview(const NetatmoReport* report, NetatmoOverview* overview) {
+    memset(overview, 0, sizeof(*overview));
+    for(uint8_t i = 0; i < report->count; ++i) {
+        const NetatmoReportModule* module = &report->modules[i];
+        if(!i || module->first < overview->first) overview->first = module->first;
+        if(module->last > overview->last) overview->last = module->last;
+        overview->records += module->records;
+        if(module->kind == NetatmoKindBase) {
+            overview->bases++;
+        } else if(module->kind == NetatmoKindOther) {
+            overview->unknown++;
+        } else {
+            overview->modules++;
+        }
+    }
+}
+
 void netatmo_report_add(NetatmoReport* report, const NetatmoRecord* record) {
     uint8_t pos = 0;
     while(pos < report->count && report->modules[pos].id < record->id)
@@ -262,11 +299,15 @@ void netatmo_report_add(NetatmoReport* report, const NetatmoRecord* record) {
         module->kind = record->kind;
     }
     module->records++;
-    if(record->rssi && (!module->strongest || record->rssi > module->strongest)) {
+    if(record->rssi &&
+       (!module->strongest || record->rssi > module->strongest ||
+        (record->rssi == module->strongest && record->time < module->strongest_time))) {
         module->strongest = record->rssi;
+        module->strongest_time = record->time;
     }
     for(uint8_t i = 0; i < NetatmoMetricCount; ++i) {
-        if(record->metrics & (1 << i)) stats_add(&module->stats[i], record->value[i]);
+        if(record->metrics & (1 << i))
+            stats_add(&module->stats[i], record->value[i], record->time);
     }
 }
 
@@ -285,7 +326,7 @@ void netatmo_trend_add(NetatmoTrend* trend, const NetatmoRecord* record) {
     for(uint8_t i = 0; i < NetatmoMetricCount; ++i) {
         if(!(record->metrics & (1 << i))) continue;
         NetatmoTrendMetric* metric = &trend->metrics[i];
-        stats_add(&metric->stats, record->value[i]);
+        stats_add(&metric->stats, record->value[i], record->time);
         if(record->time >= metric->last_time) {
             metric->last_time = record->time;
             metric->last = record->value[i];

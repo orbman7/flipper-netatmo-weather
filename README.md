@@ -80,9 +80,10 @@ example while you copy it over USB, up to 32 readings wait and are saved later.
 number is the latest value, the small ones are the lowest and highest. A dotted
 line bridges a time without data.
 
-The **history report** (in Config) shows for each module the first and last record,
-the lowest, average and highest values, the strongest signal and the CO2
-calibration. Up/Down changes the module, Right the page.
+The **history report** (in Config) starts with an overview: the time it covers and the
+number of modules. Down goes to the modules, Right/Left to the pages of a module: its
+first and last record and strongest signal, each kind of value with the times of the
+highest and lowest one, and the CO2 calibration.
 
 ### CO2 calibration
 

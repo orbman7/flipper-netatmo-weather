@@ -29,6 +29,8 @@ typedef struct {
 uint32_t netatmo_time(int year, int month, int day, int hour, int minute, int second);
 /* "2026-12-24 08:15" */
 void netatmo_time_format(uint32_t time, char* out, size_t size);
+/* "24 Dec 08:15", or "24 Dec 2026 08:15" with the year */
+void netatmo_time_pretty(uint32_t time, bool year, char* out, size_t size);
 
 /* "2026-12-24 08:15:30,...": only the time.  False if the line starts otherwise. */
 bool netatmo_record_time(const char* line, uint32_t* time);
@@ -68,6 +70,8 @@ void netatmo_lines_feed(
 typedef struct {
     int32_t min;
     int32_t max;
+    uint32_t min_time; /* when it was reached first */
+    uint32_t max_time;
     int64_t sum;
     uint32_t count;
 } NetatmoStats;
@@ -85,6 +89,7 @@ typedef struct {
     uint32_t last;
     uint32_t records;
     int16_t strongest; /* dBm, 0 = unknown */
+    uint32_t strongest_time;
     NetatmoStats stats[NetatmoMetricCount];
 } NetatmoReportModule;
 
@@ -94,10 +99,21 @@ typedef struct {
     bool full; /* there were more modules */
 } NetatmoReport;
 
+/* About all devices of a finished report together */
+typedef struct {
+    uint32_t first;
+    uint32_t last;
+    uint32_t records;
+    uint8_t modules;
+    uint8_t bases;
+    uint8_t unknown;
+} NetatmoOverview;
+
 void netatmo_report_add(NetatmoReport* report, const NetatmoRecord* record);
 /* Call at the end.  Removes devices with a single record that has no values:
  * these are mostly noise that passed the checksum by chance. */
 void netatmo_report_finish(NetatmoReport* report);
+void netatmo_report_overview(const NetatmoReport* report, NetatmoOverview* overview);
 
 /* --- Trend --- */
 

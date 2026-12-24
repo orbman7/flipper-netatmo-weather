@@ -205,8 +205,9 @@ typedef struct {
     bool report_ready;
     volatile uint16_t report_files;
     volatile uint16_t report_files_done;
-    uint8_t report_module;
-    bool report_details; /* second page */
+    uint8_t report_module; /* 0 = overview, then the modules */
+    uint8_t report_page; /* see ReportPage */
+    NetatmoOverview report_overview;
 
     NetatmoTrend* trend; /* shown, only while the screen is open */
     NetatmoTrend* trend_new; /* being loaded */

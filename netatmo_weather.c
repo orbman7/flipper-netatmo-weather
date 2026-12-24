@@ -335,6 +335,7 @@ static void format_list_value(const Sensor* sensor, uint8_t mode, char* out, siz
 /* XBM: one byte per row, leftmost pixel in the lowest bit */
 static const uint8_t radio_symbol[] = {0x3E, 0x41, 0x1C, 0x22, 0x08}; /* 7x5 */
 static const uint8_t tiny_circle[] = {0x02, 0x05, 0x02}; /* 3x3 */
+static const uint8_t small_percent[] = {0x05, 0x04, 0x02, 0x01, 0x05}; /* 3x5 */
 
 static void draw_sensor_row(
     Canvas* canvas,
@@ -343,20 +344,13 @@ static void draw_sensor_row(
     bool selected,
     uint8_t reading_mode) {
     char value[24];
-    char line[40];
+    char id[10];
 
     format_list_value(sensor, reading_mode, value, sizeof(value));
-    int pad = 11 - (int)strlen(value);
+    int pad = 11 - (int)strlen(value); /* free character cells before the value */
     if(pad < 0) pad = 0;
     snprintf(
-        line,
-        sizeof(line),
-        "%c%08lX%*s%s",
-        kind_char(sensor->data.kind),
-        (unsigned long)sensor->data.id,
-        pad,
-        "",
-        value);
+        id, sizeof(id), "%c%08lX", kind_char(sensor->data.kind), (unsigned long)sensor->data.id);
 
     if(selected) {
         canvas_set_color(canvas, ColorBlack);
@@ -367,18 +361,38 @@ static void draw_sensor_row(
     /* The selected highlight is one pixel taller below the baseline, so
      * lower its text by one pixel to keep it visually centred. */
     uint8_t text_y = y + (selected ? 1 : 0);
-    canvas_draw_str(canvas, 2, text_y, line);
+    canvas_draw_str(canvas, 2, text_y, id);
+
+    /* The value ends at the right edge, 6 pixels per character.  A smaller
+     * percent sign than the font's leaves 3 more pixels on the left. */
+    uint8_t value_x = 56 + pad * 6;
+    size_t length = strlen(value);
+    bool percent = length && value[length - 1] == '%';
+    if(percent) {
+        value[length - 1] = '\0';
+        value_x += 3;
+        canvas_draw_xbm(canvas, 119, text_y - 5, 3, 5, small_percent);
+    }
+    /* If the symbols below still need room, move the first part of the value
+     * into the space before the second one. */
+    char* space = (pad == 0 || (pad == 1 && !percent)) ? strrchr(value, ' ') : NULL;
+    if(space) {
+        canvas_draw_str(canvas, value_x + (space + 1 - value) * 6, text_y, space + 1);
+        *space = '\0';
+        value_x += pad ? 2 : 4;
+    }
+    canvas_draw_str(canvas, value_x, text_y, value);
 
     /* Just received: a radio symbol after a long frame, a tiny circle after any
-     * other.  Both are centred on the text height and on the gap before a
-     * 9-character value.  Longer values leave less room: circle only, and
-     * above the minus sign if a value such as "-10.5C 100%" fills the gap. */
+     * other, right after the ID and centred on the text height.  Next to a wind
+     * value of 11 characters, such as "100km/h NNE", only the circle fits. */
     uint32_t now = furi_get_tick();
     bool heard_long = sensor->last_long && now - sensor->last_long < HEARD_LONG_MS;
-    if(heard_long && pad >= 2) {
-        canvas_draw_xbm(canvas, 58, text_y - 6, 7, 5, radio_symbol);
+    bool room = pad || percent;
+    if(heard_long && room) {
+        canvas_draw_xbm(canvas, 56, text_y - 6, 7, 5, radio_symbol);
     } else if(heard_long || now - sensor->last_seen < HEARD_MS) {
-        canvas_draw_xbm(canvas, pad >= 2 ? 60 : 57, text_y - (pad ? 5 : 7), 3, 3, tiny_circle);
+        canvas_draw_xbm(canvas, room ? 58 : 56, text_y - 5, 3, 3, tiny_circle);
     }
 
     uint32_t age = sensor_age(sensor);

@@ -68,7 +68,7 @@ above 100 %, wind of 400 km/h or more, or a link level above 0 dB.
 
 A tiny circle after the ID means that a frame from this device has just arrived.
 A long frame, such as a full reading, shows a radio symbol instead (unless a long
-value leaves no room for it).
+wind value such as `100km/h NNE` leaves no room for it).
 
 List prefix: `O` outdoor, `I` indoor, `W` wind, `B` base, `M` module without a
 full reading yet, `?` undocumented frame. `!` means the shown reading is over 10

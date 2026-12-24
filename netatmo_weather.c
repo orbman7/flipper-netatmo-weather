@@ -45,6 +45,26 @@ static DialogEx* quit_dialog_alloc(App* app) {
     return dialog;
 }
 
+/* FAP_VERSION comes from application.fam. */
+static Widget* about_alloc(void) {
+    static const char* const lines[] = {
+        "Receives and records Netatmo",
+        "weather modules. Unofficial.",
+        "github.com/orbman7/",
+        "flipper-netatmo-weather",
+    };
+    static const uint8_t y[] = {17, 27, 42, 52};
+    Widget* widget = widget_alloc();
+    widget_add_string_element(
+        widget, 64, 2, AlignCenter, AlignTop, FontPrimary, "Netatmo Weather " FAP_VERSION);
+    for(uint8_t i = 0; i < COUNT_OF(lines); ++i) {
+        widget_add_string_element(
+            widget, 64, y[i], AlignCenter, AlignTop, FontSecondary, lines[i]);
+    }
+    view_set_previous_callback(widget_get_view(widget), dialog_back);
+    return widget;
+}
+
 static void tick_event_callback(void* context) {
     App* app = context;
     scan_finish(app);
@@ -129,6 +149,7 @@ static App* app_alloc(void) {
     app->calibrate_dialog = dialog_alloc(app, calibrate_result);
     app->prune_dialog = dialog_alloc(app, prune_result);
     app->quit_dialog = quit_dialog_alloc(app);
+    app->about = about_alloc();
 
     app->dispatcher = view_dispatcher_alloc();
     view_dispatcher_set_event_callback_context(app->dispatcher, app);
@@ -145,6 +166,7 @@ static App* app_alloc(void) {
         app->dispatcher, ViewIdCalibrate, dialog_ex_get_view(app->calibrate_dialog));
     view_dispatcher_add_view(app->dispatcher, ViewIdPrune, dialog_ex_get_view(app->prune_dialog));
     view_dispatcher_add_view(app->dispatcher, ViewIdQuit, dialog_ex_get_view(app->quit_dialog));
+    view_dispatcher_add_view(app->dispatcher, ViewIdAbout, widget_get_view(app->about));
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
     /* Bring the radio up *before* the main view is shown: radio_start() takes
@@ -179,6 +201,7 @@ static void app_free(App* app) {
     view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrate);
     view_dispatcher_remove_view(app->dispatcher, ViewIdPrune);
     view_dispatcher_remove_view(app->dispatcher, ViewIdQuit);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdAbout);
     view_dispatcher_remove_view(app->dispatcher, ViewIdReport);
     view_dispatcher_remove_view(app->dispatcher, ViewIdTrend);
     view_free(app->view_main);
@@ -189,6 +212,7 @@ static void app_free(App* app) {
     dialog_ex_free(app->calibrate_dialog);
     dialog_ex_free(app->prune_dialog);
     dialog_ex_free(app->quit_dialog);
+    widget_free(app->about);
     view_dispatcher_free(app->dispatcher);
 
     furi_record_close(RECORD_GUI);

@@ -111,6 +111,7 @@ static void prune_ask(App* app) {
     uint8_t index = variable_item_get_current_value_index(app->config_prune);
     if(index == app->prune) return;
     uint8_t days = prune_days[index];
+    app->prune_all = false;
     uint32_t files = prune_csv(days, false);
     uint8_t cals = 0;
     for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
@@ -130,9 +131,49 @@ static void prune_ask(App* app) {
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdPrune);
 }
 
+/* All CSV files and CO2 calibrations.  The settings stay. */
+static void history_ask(App* app) {
+    uint32_t files = prune_csv(PRUNE_ALL, false);
+    app->prune_all = true;
+    snprintf(
+        app->prune_text,
+        sizeof(app->prune_text),
+        "CSV files: %lu\nCO2 calibrations: %u\nThis cannot be undone.",
+        (unsigned long)files,
+        app->co2_cal_count);
+    dialog_ex_set_header(app->prune_dialog, "Delete all history?", 64, 4, AlignCenter, AlignTop);
+    dialog_ex_set_text(app->prune_dialog, app->prune_text, 64, 33, AlignCenter, AlignCenter);
+    dialog_ex_set_left_button_text(app->prune_dialog, "Cancel");
+    dialog_ex_set_right_button_text(
+        app->prune_dialog, files || app->co2_cal_count ? "Delete" : NULL);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdPrune);
+}
+
+static bool history_delete(App* app) {
+    scan_stop(app); /* a file being read cannot be deleted */
+    /* Nor one being written.  That can take long, so do not wait forever. */
+    if(furi_mutex_acquire(app->sd_mutex, furi_ms_to_ticks(1000)) != FuriStatusOk) return false;
+    uint32_t failed = prune_csv(PRUNE_ALL, true);
+    furi_mutex_release(app->sd_mutex);
+    FURI_LOG_I(TAG, "history deleted, %lu files left", (unsigned long)failed);
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(!failed) app->csv_rows = 0;
+    app->co2_cal_count = 0;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        update_co2(app, &app->sensors[i]);
+    }
+    furi_mutex_release(app->mutex);
+    return co2_cal_save(app) && !failed;
+}
+
 void prune_result(DialogExResult result, void* context) {
     App* app = context;
-    if(result == DialogExResultRight) {
+    if(app->prune_all && result == DialogExResultRight) {
+        notification_message(
+            app->notifications, history_delete(app) ? &sequence_success : &sequence_error);
+        config_open(app); /* the list of modules can be shorter now */
+        return;
+    } else if(result == DialogExResultRight) {
         app->prune = variable_item_get_current_value_index(app->config_prune);
         bool ok = config_save(app);
         scan_stop(app); /* a file being read cannot be deleted */
@@ -163,6 +204,8 @@ static void config_enter(void* context, uint32_t index) {
     App* app = context;
     if(index == ConfigItemPrune) prune_ask(app);
     if(index == ConfigItemHistory) report_open(app);
+    if(index == ConfigItemDelete) history_ask(app);
+    if(index == ConfigItemAbout) view_dispatcher_switch_to_view(app->dispatcher, ViewIdAbout);
     if(index != ConfigItemCalibrate) return;
     if(app->indoor_count) {
         calibrate_ask(
@@ -227,6 +270,10 @@ VariableItemList* config_list_alloc(App* app) {
     prune_reset(app);
     item = variable_item_list_add(list, "History report", 1, NULL, app);
     variable_item_set_current_value_text(item, "OK");
+    item = variable_item_list_add(list, "Delete history", 1, NULL, app);
+    variable_item_set_current_value_text(item, "OK");
+    item = variable_item_list_add(list, "About", 1, NULL, app);
+    variable_item_set_current_value_text(item, FAP_VERSION);
     variable_item_list_set_enter_callback(list, config_enter, app);
     view_set_previous_callback(variable_item_list_get_view(list), config_back);
     return list;

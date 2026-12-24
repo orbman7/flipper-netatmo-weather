@@ -1,9 +1,9 @@
-# TODO before submitting to the App Catalog: point origin/commit_sha at the
-# repository that holds this Netatmo version, and add screenshots.
+# TODO before submitting to the App Catalog: set commit_sha to the commit of the
+# release, and add screenshots.
 sourcecode:
   type: git
   location:
-    origin: https://github.com/OWNER/REPOSITORY.git
+    origin: https://github.com/orbman7/flipper-netatmo-weather.git
     commit_sha: "0000000000000000000000000000000000000000"
 short_description: Receive Netatmo weather station modules (868.95 MHz)
 description: "@docs/description.md"

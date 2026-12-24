@@ -10,6 +10,7 @@
 #include <gui/view_dispatcher.h>
 #include <gui/modules/dialog_ex.h>
 #include <gui/modules/variable_item_list.h>
+#include <gui/modules/widget.h>
 #include <notification/notification.h>
 #include <storage/storage.h>
 #include <datetime/datetime.h>
@@ -58,6 +59,7 @@ typedef enum {
     ViewIdReport,
     ViewIdTrend,
     ViewIdQuit,
+    ViewIdAbout,
 } ViewId;
 
 typedef enum {
@@ -68,6 +70,8 @@ typedef enum {
     ConfigItemBeep,
     ConfigItemPrune,
     ConfigItemHistory,
+    ConfigItemDelete,
+    ConfigItemAbout,
 } ConfigItem;
 
 typedef enum {
@@ -116,6 +120,7 @@ typedef struct {
     DialogEx* calibrate_dialog;
     DialogEx* prune_dialog;
     DialogEx* quit_dialog;
+    Widget* about;
     NotificationApp* notifications;
 
     FuriMutex* mutex;
@@ -156,6 +161,7 @@ typedef struct {
     char calibrate_text[96];
     uint8_t prune; /* index in prune_days[] */
     bool prune_pending; /* at the start, see prune_at_start() */
+    bool prune_all; /* the question is about the whole history */
     char prune_header[24];
     char prune_text[96];
 
@@ -227,6 +233,7 @@ void csv_feed(
     const volatile bool* cancel,
     NetatmoLineCallback callback,
     void* context);
+#define PRUNE_ALL 255 /* instead of a number of days; never a setting */
 uint32_t prune_csv(uint8_t days, bool delete);
 void csv_start(App* app);
 void csv_stop(App* app);

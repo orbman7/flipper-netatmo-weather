@@ -6,4 +6,4 @@ v1.0:
 - Highlights high CO2 values and beeps.
 - Saves readings to the SD card as CSV.
 - Shows trends of up to 24 hours and a history report.
-- Config screen: °C or °F, frequency, CO2 calibration and alert, deleting old data.
+- Config screen: °C or °F, frequency, CO2 calibration and alert, deleting old or all data, About.

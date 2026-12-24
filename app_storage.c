@@ -321,7 +321,8 @@ uint32_t prune_csv(uint8_t days, bool delete) {
             while((!delete || found < COUNT_OF(dates)) &&
                   storage_dir_read(dir, &info, name, sizeof(name))) {
                 uint32_t date = netatmo_csv_date(name);
-                if(file_info_is_dir(&info) || !is_older(date, days)) continue;
+                if(file_info_is_dir(&info) || !date) continue;
+                if(days != PRUNE_ALL && !is_older(date, days)) continue;
                 if(delete) dates[found++] = date;
                 total++;
             }

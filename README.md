@@ -21,8 +21,9 @@ The wind gauge was only tested on a PC with a published frame.
 
 ## Usage
 
-Install with `ufbt launch` (see [Build and test](#build-and-test)) or copy
-`netatmo_weather.fap` to `apps/Sub-GHz/` on the SD card. The first full readings
+Download the `.fap` file for your firmware from
+[Releases](https://github.com/orbman7/flipper-netatmo-weather/releases) and copy it
+to `apps/Sub-GHz/` on the SD card, or [build it yourself](#build-and-test). The first full readings
 can take a few minutes; until then a module shows `waiting`.
 
 | Control | Action |
@@ -58,6 +59,9 @@ impossible values are ignored.
 - **Delete after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or
   180 days for good, now and at each start. Off by default; press OK to confirm a
   new value.
+- **Delete history**: deletes all CSV files and CO2 calibrations at once, after a
+  confirmation. The settings are kept.
+- **About**: version and the address of this repository.
 
 ### Saved readings
 

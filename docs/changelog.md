@@ -9,3 +9,4 @@ v1.0:
 - Corrected CO2 formula: the first one read much too high above about 950 ppm. Calibration needs only one known point per module.
 - When the list is full, a new device replaces the one not heard for longest (idea from Bresser Weather).
 - Ignores frames with impossible values, such as a battery at 49 V: they are noise.
+- Shows a small dot next to a device ID for 2 seconds after each frame from it.

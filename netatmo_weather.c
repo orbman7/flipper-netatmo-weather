@@ -29,6 +29,7 @@
 #define STALE_MS     (10 * 60 * 1000)
 #define REFRESH_MS   500
 #define BASE_LOST_MS 60000
+#define HEARD_MS     2000 /* dot next to the ID after a frame */
 #define EVENT_FRAME  1
 
 #define NETATMO_FREQUENCY 868950000u
@@ -359,6 +360,12 @@ static void draw_sensor_row(
      * lower its text by one pixel to keep it visually centred. */
     uint8_t text_y = y + (selected ? 1 : 0);
     canvas_draw_str(canvas, 2, text_y, line);
+
+    /* A long value such as "-10.5C 100%" starts right after the ID: go above
+     * its minus sign. */
+    if(furi_get_tick() - sensor->last_seen < HEARD_MS) {
+        canvas_draw_box(canvas, 57, text_y - (pad ? 5 : 7), 3, 3);
+    }
 
     uint32_t age = sensor_age(sensor);
     if(reading_mode == ListReadingCo2 && (sensor->data.fields & NetatmoFieldCo2)) {
@@ -1011,6 +1018,7 @@ static bool custom_event_callback(void* context, uint32_t event) {
         if(apply_frame(app, &frame)) {
             notification_message(app->notifications, &sequence_blink_green_100);
         }
+        refresh_view(app->view_main); /* shows the dot at once */
         FURI_LOG_I(
             TAG,
             "%s id=%08lX sync=%04X rssi=%d restarts=%lu",

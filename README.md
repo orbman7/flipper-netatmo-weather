@@ -45,9 +45,8 @@ have to find the right bit rate.
 | --- | --- |
 | Up/Down | Select a device |
 | Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`link`) |
-| Left (list) | Open the Config screen |
+| Left (list) | Open the Config screen: °C/°F, frequency, CO2 calibration |
 | OK / Back | Open details / go back or exit |
-| Hold Right (indoor details) | Calibrate CO2 to fresh air |
 | Hold OK (list / details) | Clear all / forget the selected device |
 
 The top bar shows `base + 3` while the base station is heard as well as three
@@ -107,15 +106,24 @@ the list shows how many readings were saved, or `SD card error`.
 ### CO2 calibration
 
 Until a module is calibrated, only its raw CO2 number is shown. Air the room
-well, wait for the next CO2 frame (about 5 minutes), open the module's page and
-**hold Right**: the current value is then taken as fresh air (420 ppm). A CO2
-value older than 10 minutes is refused with an error signal. Repeat it
-now and then, since the sensors drift.
+well once while the app is open and saving readings. At any time in the next
+days, open Config, choose the module (the last six digits of its ID) under
+*CO2 calib.* with Left/Right and press OK. The app finds the lowest CO2 level in
+the CSV files of the last 7 days, or the current one if that is lower. *Set*
+takes it as fresh air (420 ppm). The date is saved and shown there the next time.
+Repeat it now and then, since the sensors drift.
+
+Only a room with a reasonably low level can be calibrated. If the current
+calibration puts the lowest level above 600 ppm, the app refuses: air the room
+first. A new module has no ppm value to judge by, so the app asks whether the
+room was aired; if it was not, all values will read much too low. If an old
+calibration is so far off that it blocks a new one, delete the module's line in
+`co2.txt`. A module can be chosen once a full reading of it has arrived.
 
 For better accuracy, edit `/ext/apps_data/netatmo_weather/co2.txt` with a value
-from the Netatmo app. One line per module: ID, raw number, ppm at that moment,
-for example `01123403 155716 736`. A fourth number, written by earlier versions,
-is ignored.
+from the Netatmo app. One line per module: ID, raw number, ppm at that moment and
+optionally the date, for example `01123403 155716 736 2026-12-24`. Restart the app
+afterwards.
 
 ## Protocol
 

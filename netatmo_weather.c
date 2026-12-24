@@ -10,6 +10,7 @@
 #include <gui/gui.h>
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
+#include <gui/modules/dialog_ex.h>
 #include <gui/modules/variable_item_list.h>
 #include <flipper_format/flipper_format.h>
 #include <notification/notification.h>
@@ -24,8 +25,12 @@
 
 #define TAG "NetatmoWeather"
 
-#define CO2_CAL_MAX  8
-#define CO2_CAL_PATH APP_DATA_PATH("co2.txt")
+#define CO2_CAL_MAX     8
+#define CO2_CAL_DAYS    7 /* CSV files to search for the lowest level */
+/* A lowest level above this is no fresh air: about 500 ppm was seen with the
+ * window open. */
+#define CO2_CAL_MAX_PPM 600
+#define CO2_CAL_PATH    APP_DATA_PATH("co2.txt")
 
 #define CONFIG_PATH    APP_DATA_PATH("config.txt")
 #define CONFIG_TYPE    "Netatmo Weather config"
@@ -59,7 +64,14 @@ typedef enum {
     ViewIdMain,
     ViewIdDetail,
     ViewIdConfig,
+    ViewIdCalibrate,
 } ViewId;
+
+typedef enum {
+    ConfigItemTemp,
+    ConfigItemRegion,
+    ConfigItemCalibrate,
+} ConfigItem;
 
 typedef enum {
     ListReadingValue = 0,
@@ -93,6 +105,8 @@ typedef struct {
     View* view_main;
     View* view_detail;
     VariableItemList* config_list;
+    VariableItem* config_module; /* CO2 calibration: which module */
+    DialogEx* calibrate_dialog;
     NotificationApp* notifications;
 
     FuriMutex* mutex;
@@ -125,6 +139,11 @@ typedef struct {
 
     NetatmoCo2Cal co2_cal[CO2_CAL_MAX];
     uint8_t co2_cal_count;
+    uint32_t indoor_ids[SENSOR_MAX]; /* offered for calibration in Config */
+    uint8_t indoor_count;
+    NetatmoCo2Cal co2_new; /* waits for confirmation; raw 0 = nothing to set */
+    char calibrate_header[16];
+    char calibrate_text[96];
 
     volatile bool region_us;
     volatile bool retune; /* tells the receiver thread that the region changed */
@@ -866,23 +885,6 @@ static void config_region_changed(VariableItem* item) {
     if(!config_save(app)) notification_message(app->notifications, &sequence_error);
 }
 
-static uint32_t config_back(void* context) {
-    UNUSED(context);
-    return ViewIdMain;
-}
-
-static VariableItemList* config_list_alloc(App* app) {
-    VariableItemList* list = variable_item_list_alloc();
-    VariableItem* item = variable_item_list_add(list, "Temperature", 2, config_temp_changed, app);
-    variable_item_set_current_value_index(item, app->fahrenheit ? 1 : 0);
-    variable_item_set_current_value_text(item, app->fahrenheit ? "F" : "C");
-    item = variable_item_list_add(list, "Frequency", 2, config_region_changed, app);
-    variable_item_set_current_value_index(item, app->region_us ? 1 : 0);
-    variable_item_set_current_value_text(item, app->region_us ? "US 916" : "EU 868");
-    view_set_previous_callback(variable_item_list_get_view(list), config_back);
-    return list;
-}
-
 /* --- CO2 calibration ---------------------------------------------------- */
 
 /* Call with app->mutex held. */
@@ -913,6 +915,16 @@ static void co2_cal_load(App* app) {
     free(text);
 }
 
+static void format_date(uint32_t date, char* out, size_t size) {
+    snprintf(
+        out,
+        size,
+        "%04u-%02u-%02u",
+        (unsigned)(date / 10000),
+        (unsigned)(date / 100 % 100),
+        (unsigned)(date % 100));
+}
+
 static bool co2_cal_save(App* app) {
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
@@ -920,13 +932,17 @@ static bool co2_cal_save(App* app) {
     for(uint8_t i = 0; ok && i < app->co2_cal_count; ++i) {
         const NetatmoCo2Cal* cal = &app->co2_cal[i];
         char line[48];
+        char date[16] = "";
+        if(cal->date) format_date(cal->date, date, sizeof(date));
         int size = snprintf(
             line,
             sizeof(line),
-            "%08lX %lu %u\n",
+            "%08lX %lu %u%s%s\n",
             (unsigned long)cal->id,
             (unsigned long)cal->raw,
-            cal->ppm);
+            cal->ppm,
+            cal->date ? " " : "",
+            date);
         ok = storage_file_write(file, line, size) == (size_t)size;
     }
     storage_file_close(file);
@@ -935,35 +951,236 @@ static bool co2_cal_save(App* app) {
     return ok;
 }
 
-/* Take the last raw value of the selected module as fresh air.  An old value
- * is refused. */
-static void calibrate_fresh_air(App* app) {
-    bool changed = false;
-    furi_mutex_acquire(app->mutex, FuriWaitForever);
-    if(app->selected < app->sensor_count) {
-        Sensor* sensor = &app->sensors[app->selected];
-        if((sensor->data.fields & NetatmoFieldCo2) &&
-           (furi_get_tick() - sensor->last_co2) <= STALE_MS) {
-            uint8_t index = 0;
-            while(index < app->co2_cal_count && app->co2_cal[index].id != sensor->data.id)
-                index++;
-            if(index < CO2_CAL_MAX) {
-                NetatmoCo2Cal* cal = &app->co2_cal[index];
-                if(index == app->co2_cal_count) {
-                    app->co2_cal_count++;
-                    cal->id = sensor->data.id;
+static void csv_path(const DateTime* day, char* out, size_t size) {
+    snprintf(
+        out,
+        size,
+        APP_DATA_PATH("%04u-%02u-%02u.csv"),
+        (unsigned)day->year,
+        (unsigned)day->month,
+        (unsigned)day->day);
+}
+
+/* Highest raw CO2 signal, i.e. the lowest CO2 level, that one CSV file holds for
+ * a module.  0 if there is none. */
+static uint32_t csv_file_highest_raw(File* file, const char* path, uint32_t id) {
+    uint32_t highest = 0;
+    if(storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        const size_t chunk_size = 1024;
+        char* chunk = malloc(chunk_size);
+        char line[96]; /* the CO2 columns come early: the rest may be cut off */
+        size_t length = 0;
+        size_t size;
+        while((size = storage_file_read(file, chunk, chunk_size)) > 0) {
+            for(size_t i = 0; i < size; ++i) {
+                if(chunk[i] != '\n') {
+                    if(length < sizeof(line) - 1) line[length++] = chunk[i];
+                    continue;
                 }
-                cal->raw = sensor->data.co2_raw;
-                cal->ppm = NETATMO_FRESH_AIR_PPM;
-                update_co2(app, sensor);
-                changed = true;
+                line[length] = '\0';
+                length = 0;
+                uint32_t line_id, raw;
+                if(netatmo_csv_co2(line, &line_id, &raw) && line_id == id && raw > highest) {
+                    highest = raw;
+                }
             }
         }
+        free(chunk);
+    }
+    storage_file_close(file);
+    return highest;
+}
+
+static uint32_t csv_highest_raw(uint32_t id) {
+    uint32_t highest = 0;
+    DateTime day;
+    furi_hal_rtc_get_datetime(&day);
+    uint32_t timestamp = datetime_datetime_to_timestamp(&day);
+
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    for(uint8_t i = 0; i < CO2_CAL_DAYS; ++i) {
+        char path[48];
+        datetime_timestamp_to_datetime(timestamp - i * 24 * 60 * 60, &day);
+        csv_path(&day, path, sizeof(path));
+        uint32_t raw = csv_file_highest_raw(file, path, id);
+        if(raw > highest) highest = raw;
+    }
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    return highest;
+}
+
+/* Take the lowest recent CO2 level of a module as fresh air: the last days in the
+ * CSV files, or the current value if that is lower.  Refused if that level is far
+ * above fresh air by the current calibration: the room was not aired then.  A
+ * new module has nothing to judge by, so the question asks for it. */
+static void calibrate_ask(App* app, uint32_t id) {
+    uint32_t raw = csv_highest_raw(id);
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        const NetatmoReading* data = &app->sensors[i].data;
+        if(data->id == id && (data->fields & NetatmoFieldCo2) && data->co2_raw > raw) {
+            raw = data->co2_raw;
+        }
+    }
+    furi_mutex_release(app->mutex);
+
+    app->co2_new = (NetatmoCo2Cal){.id = id, .raw = raw, .ppm = NETATMO_FRESH_AIR_PPM};
+    uint16_t ppm = 0;
+    char last[16] = "never";
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        const NetatmoCo2Cal* cal = &app->co2_cal[i];
+        if(cal->id != id) continue;
+        ppm = netatmo_co2_ppm(cal, raw);
+        if(cal->date) {
+            format_date(cal->date, last, sizeof(last));
+        } else {
+            snprintf(last, sizeof(last), "unknown date");
+        }
+    }
+
+    snprintf(app->calibrate_header, sizeof(app->calibrate_header), "CO2 %08lX", (unsigned long)id);
+    bool allowed = raw && ppm <= CO2_CAL_MAX_PPM;
+    if(!allowed) app->co2_new.raw = 0;
+    if(!raw) {
+        snprintf(
+            app->calibrate_text,
+            sizeof(app->calibrate_text),
+            "Calibrated: %s\nNo CO2 value received yet",
+            last);
+    } else if(!ppm) {
+        snprintf(
+            app->calibrate_text,
+            sizeof(app->calibrate_text),
+            "Calibrated: %s\nWas this room well aired\nin the last %u days?",
+            last,
+            CO2_CAL_DAYS);
+    } else {
+        snprintf(
+            app->calibrate_text,
+            sizeof(app->calibrate_text),
+            allowed ? "Calibrated: %s\nLowest in %u days: %u ppm\nSet it to %u (fresh air)?" :
+                      "Calibrated: %s\nLowest in %u days: %u ppm\nToo high, air the room first",
+            last,
+            CO2_CAL_DAYS,
+            ppm,
+            NETATMO_FRESH_AIR_PPM);
+    }
+    dialog_ex_set_header(
+        app->calibrate_dialog, app->calibrate_header, 64, 4, AlignCenter, AlignTop);
+    dialog_ex_set_text(
+        app->calibrate_dialog, app->calibrate_text, 64, 33, AlignCenter, AlignCenter);
+    dialog_ex_set_left_button_text(app->calibrate_dialog, allowed ? "Cancel" : "Back");
+    dialog_ex_set_right_button_text(app->calibrate_dialog, allowed ? "Set" : NULL);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrate);
+}
+
+static void calibrate_set(App* app) {
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+    app->co2_new.date = now.year * 10000 + now.month * 100 + now.day;
+
+    bool changed = false;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    uint8_t index = 0;
+    while(index < app->co2_cal_count && app->co2_cal[index].id != app->co2_new.id)
+        index++;
+    if(index < CO2_CAL_MAX) {
+        if(index == app->co2_cal_count) app->co2_cal_count++;
+        app->co2_cal[index] = app->co2_new;
+        for(uint8_t i = 0; i < app->sensor_count; ++i) {
+            if(app->sensors[i].data.id == app->co2_new.id) update_co2(app, &app->sensors[i]);
+        }
+        changed = true;
     }
     furi_mutex_release(app->mutex);
 
     bool ok = changed && co2_cal_save(app);
     notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
+}
+
+static void calibrate_result(DialogExResult result, void* context) {
+    App* app = context;
+    if(result == DialogExResultRight && app->co2_new.raw) calibrate_set(app);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
+}
+
+static uint32_t calibrate_back(void* context) {
+    UNUSED(context);
+    return ViewIdConfig;
+}
+
+static DialogEx* calibrate_dialog_alloc(App* app) {
+    DialogEx* dialog = dialog_ex_alloc();
+    dialog_ex_set_context(dialog, app);
+    dialog_ex_set_result_callback(dialog, calibrate_result);
+    view_set_previous_callback(dialog_ex_get_view(dialog), calibrate_back);
+    return dialog;
+}
+
+/* --- Config screen ------------------------------------------------------ */
+
+static void config_show_module(App* app) {
+    char text[8] = "none";
+    if(app->indoor_count) {
+        /* The last six digits: all eight do not fit between the arrows. */
+        uint8_t index = variable_item_get_current_value_index(app->config_module);
+        snprintf(text, sizeof(text), "%06lX", (unsigned long)(app->indoor_ids[index] & 0xFFFFFF));
+    }
+    variable_item_set_current_value_text(app->config_module, text);
+}
+
+static void config_module_changed(VariableItem* item) {
+    config_show_module(variable_item_get_context(item));
+}
+
+static void config_enter(void* context, uint32_t index) {
+    App* app = context;
+    if(index != ConfigItemCalibrate) return;
+    if(app->indoor_count) {
+        calibrate_ask(
+            app, app->indoor_ids[variable_item_get_current_value_index(app->config_module)]);
+    } else {
+        notification_message(app->notifications, &sequence_error);
+    }
+}
+
+/* Offers the indoor modules in the list, starting at the selected one. */
+static void config_open(App* app) {
+    uint8_t current = 0;
+    app->indoor_count = 0;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        if(app->sensors[i].data.kind != NetatmoKindIndoor) continue;
+        if(i == app->selected) current = app->indoor_count;
+        app->indoor_ids[app->indoor_count++] = app->sensors[i].data.id;
+    }
+    furi_mutex_release(app->mutex);
+    variable_item_set_values_count(app->config_module, app->indoor_count ? app->indoor_count : 1);
+    variable_item_set_current_value_index(app->config_module, current);
+    config_show_module(app);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
+}
+
+static uint32_t config_back(void* context) {
+    UNUSED(context);
+    return ViewIdMain;
+}
+
+static VariableItemList* config_list_alloc(App* app) {
+    VariableItemList* list = variable_item_list_alloc();
+    VariableItem* item = variable_item_list_add(list, "Temperature", 2, config_temp_changed, app);
+    variable_item_set_current_value_index(item, app->fahrenheit ? 1 : 0);
+    variable_item_set_current_value_text(item, app->fahrenheit ? "F" : "C");
+    item = variable_item_list_add(list, "Frequency", 2, config_region_changed, app);
+    variable_item_set_current_value_index(item, app->region_us ? 1 : 0);
+    variable_item_set_current_value_text(item, app->region_us ? "US 916" : "EU 868");
+    app->config_module = variable_item_list_add(list, "CO2 calib.", 1, config_module_changed, app);
+    variable_item_list_set_enter_callback(list, config_enter, app);
+    view_set_previous_callback(variable_item_list_get_view(list), config_back);
+    return list;
 }
 
 /* The caller holds the mutex.  The same device stays selected, unless it is the
@@ -1092,13 +1309,7 @@ static void csv_append(App* app, const RxFrame* frame) {
     DateTime now;
     furi_hal_rtc_get_datetime(&now);
     char path[48];
-    snprintf(
-        path,
-        sizeof(path),
-        APP_DATA_PATH("%04u-%02u-%02u.csv"),
-        (unsigned)now.year,
-        (unsigned)now.month,
-        (unsigned)now.day);
+    csv_path(&now, path, sizeof(path));
     char time[32];
     snprintf(
         time,
@@ -1419,7 +1630,7 @@ static bool main_input_callback(InputEvent* event, void* context) {
         case InputKeyLeft:
             /* Only a new press: the same key also changes values in there. */
             if(event->type == InputTypeShort) {
-                view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
+                config_open(app);
             }
             return true;
         case InputKeyRight:
@@ -1462,16 +1673,7 @@ static bool detail_input_callback(InputEvent* event, void* context) {
         return false;
     }
 
-    if(event->type == InputTypeLong && event->key == InputKeyRight) {
-        calibrate_fresh_air(app);
-        refresh_view(app->view_detail);
-        return true;
-    }
-
-    /* No repeat for Left/Right: holding Right calibrates. */
-    if(event->type == InputTypeShort ||
-       (event->type == InputTypeRepeat &&
-        (event->key == InputKeyUp || event->key == InputKeyDown))) {
+    if(event->type == InputTypeShort || event->type == InputTypeRepeat) {
         switch(event->key) {
         case InputKeyUp:
         case InputKeyLeft:
@@ -1521,6 +1723,7 @@ static App* app_alloc(void) {
 
     config_load(app);
     app->config_list = config_list_alloc(app);
+    app->calibrate_dialog = calibrate_dialog_alloc(app);
 
     app->dispatcher = view_dispatcher_alloc();
     view_dispatcher_set_event_callback_context(app->dispatcher, app);
@@ -1529,6 +1732,8 @@ static App* app_alloc(void) {
     view_dispatcher_add_view(app->dispatcher, ViewIdDetail, app->view_detail);
     view_dispatcher_add_view(
         app->dispatcher, ViewIdConfig, variable_item_list_get_view(app->config_list));
+    view_dispatcher_add_view(
+        app->dispatcher, ViewIdCalibrate, dialog_ex_get_view(app->calibrate_dialog));
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
     /* Bring the radio up *before* the main view is shown: radio_start() takes
@@ -1554,9 +1759,11 @@ static void app_free(App* app) {
     view_dispatcher_remove_view(app->dispatcher, ViewIdMain);
     view_dispatcher_remove_view(app->dispatcher, ViewIdDetail);
     view_dispatcher_remove_view(app->dispatcher, ViewIdConfig);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrate);
     view_free(app->view_main);
     view_free(app->view_detail);
     variable_item_list_free(app->config_list);
+    dialog_ex_free(app->calibrate_dialog);
     view_dispatcher_free(app->dispatcher);
 
     furi_record_close(RECORD_GUI);

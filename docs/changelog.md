@@ -12,3 +12,4 @@ v1.0:
 - Shows a tiny circle next to a device ID for 1.5 seconds after each frame from it, or a radio symbol for 2 seconds after a long frame.
 - Adds a Config screen (Left in the list) to show temperatures in °F. The setting is saved.
 - Adds an experimental setting for the US frequency, 916.0 MHz. It has not been tested with a US station.
+- CO2 calibration moved to the Config screen. It now uses the lowest level in the CSV files of the last 7 days instead of the current one, refuses if that is not close to fresh air, and shows the date of the last calibration.

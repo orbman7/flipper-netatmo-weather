@@ -220,9 +220,9 @@ int main(void) {
         {0, 149520, 1717}, {1, 139445, 1724}, {1, 139365, 1778}, {1, 139046, 1820},
         {1, 138726, 1872}, {1, 138647, 1889},
     };
-    NetatmoCo2Cal cals[2] = {{0, 154000, 977}, {1, 147000, 675}};
+    NetatmoCo2Cal cals[2] = {{0, 154000, 977, 0}, {1, 147000, 675, 0}};
     /* Like a fresh air calibration: only the lowest reading of each module. */
-    NetatmoCo2Cal fresh[2] = {{0, 157821, 515}, {1, 148715, 502}};
+    NetatmoCo2Cal fresh[2] = {{0, 157821, 515, 0}, {1, 148715, 502, 0}};
     for(size_t i = 0; i < sizeof(co2_ref) / sizeof(co2_ref[0]); ++i) {
         int module = co2_ref[i].module;
         assert(abs((int)netatmo_co2_ppm(&cals[module], co2_ref[i].raw) - co2_ref[i].ppm) <= 80);
@@ -243,7 +243,11 @@ int main(void) {
     assert(netatmo_co2_cal_parse(text, parsed, 3) == 2);
     assert(parsed[0].id == 0x01123403 && parsed[0].raw == 155716 && parsed[0].ppm == 736);
     assert(parsed[1].id == 0x01123406 && parsed[1].ppm == 420);
+    assert(parsed[0].date == 0 && parsed[1].date == 0); /* 1706 is an old rate */
     assert(netatmo_co2_cal_parse(text, parsed, 1) == 1);
+    text = "01123403 155716 736 2026-12-24\n01123404 1 420 2026-13-24\n01123405 1 420 2026-12";
+    assert(netatmo_co2_cal_parse(text, parsed, 3) == 3);
+    assert(parsed[0].date == 20261224 && parsed[1].date == 0 && parsed[2].date == 0);
     assert(netatmo_co2_cal_parse("", parsed, 3) == 0);
 
     /* CSV lines: always 13 columns, empty where the frame has no value. */
@@ -252,6 +256,13 @@ int main(void) {
     assert(netatmo_csv_row(&r, "2026-12-23 17:45:02", 785, -84, row, sizeof(row)));
     assert(
         !strcmp(row, "2026-12-23 17:45:02,01123404,Indoor,19.0,53,785,146241,,,5087,-70,-84,\n"));
+    uint32_t csv_id = 0;
+    uint32_t csv_raw = 0;
+    assert(netatmo_csv_co2(row, &csv_id, &csv_raw) && csv_id == 0x01123404 && csv_raw == 146241);
+    assert(!netatmo_csv_co2(NETATMO_CSV_HEADER, &csv_id, &csv_raw));
+    assert(!netatmo_csv_co2("t,01123404,Indoor,19.0,53,,,,,5087,-70,-84,", &csv_id, &csv_raw));
+    assert(!netatmo_csv_co2("t,01123404,Indoor,19.0,53,785,146", &csv_id, &csv_raw)); /* cut */
+    assert(!netatmo_csv_co2("", &csv_id, &csv_raw));
     assert(netatmo_decode_frame(cold, sizeof(cold), &r));
     assert(netatmo_csv_row(&r, "t", 0, -90, row, sizeof(row)));
     assert(!strcmp(row, "t,015A9102,Outdoor,-5.3,88,,,,,6830,-83,-90,\n"));

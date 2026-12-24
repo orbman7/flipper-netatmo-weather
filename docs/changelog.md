@@ -1,32 +1,9 @@
 v1.0:
 
-- Initial Netatmo release, based on the Bresser Weather app.
-- Receives the Netatmo outdoor module, additional indoor modules, wind gauge and base station requests on 868.95 MHz.
-- Shows estimated CO2 for indoor modules after a one-button fresh air calibration.
-- Saves full readings to the SD card as CSV, one file per day.
-- Groups devices by station and supports several stations in range.
-- Lists a device without a full reading only after two frames, and shows arrows when the list is longer than the screen.
-- Corrected CO2 formula: the first one read much too high above about 950 ppm. Calibration needs only one known point per module.
-- When the list is full, a new device replaces the one not heard for longest (idea from Bresser Weather).
-- Ignores frames with impossible values, such as a battery at 49 V: they are noise.
-- Shows a tiny circle next to a device ID for 1.5 seconds after each frame from it, or a radio symbol for 2 seconds after a long frame.
-- Adds a Config screen (Left in the list) to show temperatures in °F. The setting is saved.
-- Adds an experimental setting for the US frequency, 916.0 MHz. It has not been tested with a US station.
-- CO2 calibration moved to the Config screen. It now uses the lowest level in the CSV files of the last 7 days instead of the current one, refuses if that is not close to fresh air, and shows the date of the last calibration.
-- Repeats a CO2 calibration automatically once it is more than 7 days old, if the room was aired since.
-- Adds a setting to delete CSV files and CO2 calibrations older than 7, 30, 90 or 180 days, after a confirmation and at each start. Off by default.
-- A CO2 calibration can be deleted in Config.
-- CO2 calibrations without a date, from older versions, get the current date at the start.
-- Highlights CO2 values from 1600 ppm on and beeps when one is received. The level and the beep can be changed in Config.
-- Left opens Config only from the first list reading. From the others it goes back one reading.
-- Adds a trend screen (Right on the detail page) with graphs of the last 1, 3, 6, 12 or 24 hours. Left/Right on the detail page no longer change the device; use Up/Down.
-- Adds a history report to Config: records, first and last time, lowest, average and highest values of each module, its strongest signal and its CO2 calibration.
-- Readings are kept and saved later while the CSV file is in use. Before, the app stood still until the file was free.
-- The search for a calibration value runs in the background, also before old data is deleted at the start.
-- The trends show a new reading within seconds, also for the longer times, and the same rounding in °F as the other screens.
-- An indoor module with nearly empty batteries is no longer shown as an outdoor module.
-- A line cut off by a power loss no longer spoils the next one.
-- Asks before closing the app, since that ends the recording.
-- A CO2 calibration ignores a single extreme value: two readings in a row must reach the level.
-- A power loss while saving no longer destroys the settings or the calibrations.
-- A CO2 calibration is refused above 500 ppm instead of 600: a partly aired room is not fresh air.
+- First Netatmo release, based on the Bresser Weather app.
+- Receives outdoor modules, additional indoor modules, wind gauges and base stations on 868.95 MHz. The US frequency is experimental.
+- Shows CO2 of indoor modules after a fresh air calibration, which is repeated automatically.
+- Highlights high CO2 values and beeps.
+- Saves readings to the SD card as CSV.
+- Shows trends of up to 24 hours and a history report.
+- Config screen: °C or °F, frequency, CO2 calibration and alert, deleting old data.

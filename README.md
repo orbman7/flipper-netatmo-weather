@@ -66,8 +66,9 @@ Frames with an impossible value are ignored completely, also in the CSV file:
 battery below 2.5 V or above 8 V, temperature outside -60 to 90 °C, humidity
 above 100 %, wind of 400 km/h or more, or a link level above 0 dB.
 
-A small dot after the ID means that a frame from this device arrived within the
-last 2 seconds.
+A tiny circle after the ID means that a frame from this device has just arrived.
+A long frame, such as a full reading, shows a radio symbol instead (unless a long
+value leaves no room for it).
 
 List prefix: `O` outdoor, `I` indoor, `W` wind, `B` base, `M` module without a
 full reading yet, `?` undocumented frame. `!` means the shown reading is over 10

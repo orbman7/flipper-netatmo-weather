@@ -25,12 +25,15 @@
 #define CO2_CAL_MAX  8
 #define CO2_CAL_PATH APP_DATA_PATH("co2.txt")
 
-#define SENSOR_MAX   24 /* a few stations with their modules */
-#define STALE_MS     (10 * 60 * 1000)
-#define REFRESH_MS   500
-#define BASE_LOST_MS 60000
-#define HEARD_MS     2000 /* dot next to the ID after a frame */
-#define EVENT_FRAME  1
+#define SENSOR_MAX    24 /* a few stations with their modules */
+#define STALE_MS      (10 * 60 * 1000)
+#define REFRESH_MS    500
+#define BASE_LOST_MS  60000
+/* Mark next to the ID after a frame.  It goes at the first refresh after this
+ * time, so it shows for 1.5 s (long frames: 2 s) on average. */
+#define HEARD_MS      (1500 - REFRESH_MS / 2)
+#define HEARD_LONG_MS (2000 - REFRESH_MS / 2)
+#define EVENT_FRAME   1
 
 #define NETATMO_FREQUENCY 868950000u
 
@@ -61,6 +64,7 @@ typedef struct {
     float wind_max_kmh; /* highest value received since the app started */
     int16_t rssi;
     uint32_t last_seen; /* any frame */
+    uint32_t last_long; /* frame long enough for a full reading */
     uint32_t last_reading; /* full reading; short status frames do not count */
     uint32_t last_co2;
     uint32_t frames;
@@ -328,6 +332,10 @@ static void format_list_value(const Sensor* sensor, uint8_t mode, char* out, siz
     }
 }
 
+/* XBM: one byte per row, leftmost pixel in the lowest bit */
+static const uint8_t radio_symbol[] = {0x3E, 0x41, 0x1C, 0x22, 0x08}; /* 7x5 */
+static const uint8_t tiny_circle[] = {0x02, 0x05, 0x02}; /* 3x3 */
+
 static void draw_sensor_row(
     Canvas* canvas,
     const Sensor* sensor,
@@ -361,10 +369,16 @@ static void draw_sensor_row(
     uint8_t text_y = y + (selected ? 1 : 0);
     canvas_draw_str(canvas, 2, text_y, line);
 
-    /* A long value such as "-10.5C 100%" starts right after the ID: go above
-     * its minus sign. */
-    if(furi_get_tick() - sensor->last_seen < HEARD_MS) {
-        canvas_draw_box(canvas, 57, text_y - (pad ? 5 : 7), 3, 3);
+    /* Just received: a radio symbol after a long frame, a tiny circle after any
+     * other.  Both are centred on the text height and on the gap before a
+     * 9-character value.  Longer values leave less room: circle only, and
+     * above the minus sign if a value such as "-10.5C 100%" fills the gap. */
+    uint32_t now = furi_get_tick();
+    bool heard_long = sensor->last_long && now - sensor->last_long < HEARD_LONG_MS;
+    if(heard_long && pad >= 2) {
+        canvas_draw_xbm(canvas, 58, text_y - 6, 7, 5, radio_symbol);
+    } else if(heard_long || now - sensor->last_seen < HEARD_MS) {
+        canvas_draw_xbm(canvas, pad >= 2 ? 60 : 57, text_y - (pad ? 5 : 7), 3, 3, tiny_circle);
     }
 
     uint32_t age = sensor_age(sensor);
@@ -939,6 +953,7 @@ static bool apply_frame(App* app, const RxFrame* frame) {
      * a sudden drop is followed slowly. */
     sensor->rssi = (!is_new && frame->rssi < sensor->rssi - 2) ? sensor->rssi - 2 : frame->rssi;
     sensor->last_seen = furi_get_tick();
+    if(in->raw[0] >= NETATMO_LEN_TEMP_HUM) sensor->last_long = sensor->last_seen;
     if(in->fields & NetatmoFieldBattery) sensor->last_reading = sensor->last_seen;
     if(in->fields & NetatmoFieldCo2) sensor->last_co2 = sensor->last_seen;
     sensor->frames++;
@@ -1018,7 +1033,7 @@ static bool custom_event_callback(void* context, uint32_t event) {
         if(apply_frame(app, &frame)) {
             notification_message(app->notifications, &sequence_blink_green_100);
         }
-        refresh_view(app->view_main); /* shows the dot at once */
+        refresh_view(app->view_main); /* shows the mark at once */
         FURI_LOG_I(
             TAG,
             "%s id=%08lX sync=%04X rssi=%d restarts=%lu",

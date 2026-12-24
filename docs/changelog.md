@@ -3,6 +3,7 @@ Unreleased:
 - Shows the battery level and the link to the base station as icons, together on one screen.
 - An arrow marks the module with the strongest signal at the Flipper.
 - Devices not heard for 5 minutes move below the active ones.
+- Saves a row for each base station every 10 minutes, with its signal and its modules.
 
 v1.0:
 

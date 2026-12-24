@@ -70,7 +70,8 @@ for 5 minutes move below the active ones. Frames with impossible values are igno
 ### Saved readings
 
 While the app is open, it saves full readings to the SD card, one CSV file per
-day: `/ext/apps_data/netatmo_weather/2026-12-23.csv`. If the file is in use, for
+day: `/ext/apps_data/netatmo_weather/2026-12-23.csv`. Each base station gets a row every
+10 minutes, with the numbers of its modules in the last column. If the file is in use, for
 example while you copy it over USB, up to 32 readings wait and are saved later.
 
 ### Trends and history

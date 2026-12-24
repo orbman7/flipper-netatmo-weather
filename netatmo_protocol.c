@@ -262,6 +262,12 @@ bool netatmo_csv_row(
             snprintf(&raw[i * 2], 3, "%02X", reading->raw[i]);
         }
     }
+    if(reading->kind == NetatmoKindBase) {
+        for(uint8_t i = 0; i < reading->link_count; ++i) {
+            if(i) raw[i * 3 - 1] = ' ';
+            snprintf(&raw[i * 3], 3, "%02X", reading->links[i].module);
+        }
+    }
 
     int length = snprintf(
         out,

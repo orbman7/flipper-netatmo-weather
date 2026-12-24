@@ -107,6 +107,8 @@ int main(int argc, char** argv) {
     assert(netatmo_csv_row(&reading, "2028-02-29 12:00:00", 0, -70, row, sizeof(row)));
     assert(netatmo_record_parse(row, &r) && r.kind == NetatmoKindOutdoor && r.metrics == 5);
     assert(r.value[NetatmoMetricTemp] == -123 && r.value[NetatmoMetricHumidity] == 1000);
+    assert(netatmo_record_parse("2028-02-29 12:00:00,0012347E,Base,,,,,,,,,-61,02 03", &r));
+    assert(r.kind == NetatmoKindBase && !r.metrics && !r.co2_raw && r.rssi == -61);
 
     const char* bad[] = {
         "",

@@ -186,6 +186,21 @@ bool apply_frame(App* app, const RxFrame* frame) {
     return is_new;
 }
 
+/* True every 10 minutes for a base station that is in the list, so not for noise. */
+bool base_row_due(App* app, uint32_t id) {
+    bool due = false;
+    uint32_t now = furi_get_tick();
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        Sensor* sensor = &app->sensors[i];
+        if(sensor->data.id != id) continue;
+        due = !sensor->last_row || now - sensor->last_row >= BASE_ROW_MS;
+        if(due) sensor->last_row = now ? now : 1;
+    }
+    furi_mutex_release(app->mutex);
+    return due;
+}
+
 /* The system volume applies. */
 static const NotificationSequence sequence_co2_beep = {
     &message_note_c7,

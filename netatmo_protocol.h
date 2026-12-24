@@ -142,7 +142,8 @@ uint8_t netatmo_list_position(
 
 /*
  * One CSV line for a received frame.  Values the frame does not contain stay
- * empty; the raw bytes are only given for undocumented frames.  co2_ppm is 0
+ * empty; the last one has the raw bytes of an undocumented frame, or the numbers of
+ * the modules that a base station polls.  co2_ppm is 0
  * for a module without calibration.  Returns false if the line does not fit.
  */
 bool netatmo_csv_row(

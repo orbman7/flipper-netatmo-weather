@@ -43,6 +43,7 @@
 #define STALE_MS      (10 * 60 * 1000)
 #define SILENT_MS     (5 * 60 * 1000) /* below the active devices from then on */
 #define REFRESH_MS    500
+#define BASE_ROW_MS   (10 * 60 * 1000) /* a base station sends every 6 s */
 #define BASE_LOST_MS  60000
 /* Mark next to the ID after a frame.  It goes at the first refresh after this
  * time, so it shows for 1.5 s (long frames: 2 s) on average. */
@@ -94,6 +95,7 @@ typedef struct {
     uint32_t last_long; /* frame long enough for a full reading */
     uint32_t last_reading; /* full reading; short status frames do not count */
     uint32_t last_co2;
+    uint32_t last_row; /* base station: last CSV row, 0 = none */
     uint32_t frames;
 } Sensor;
 
@@ -260,6 +262,7 @@ void correct_kind(const App* app, NetatmoReading* reading);
 void clear_sensors(App* app);
 void remove_selected_sensor(App* app);
 void arrange_sensors(App* app);
+bool base_row_due(App* app, uint32_t id);
 void select_previous(App* app);
 void select_next(App* app);
 void cycle_list_reading(App* app);

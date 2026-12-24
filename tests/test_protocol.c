@@ -286,6 +286,9 @@ int main(void) {
     assert(netatmo_csv_row(&r, "t", 0, -90, row, sizeof(row)));
     assert(!strcmp(row, "t,015A9103,Wind,,,,,3.2,236,6166,-65,-90,\n"));
     assert(!netatmo_csv_row(&r, "t", 0, -90, row, 20));
+    assert(netatmo_decode_frame(base, sizeof(base), &r));
+    assert(netatmo_csv_row(&r, "t", 0, -61, row, sizeof(row)));
+    assert(!strcmp(row, "t,005A907E,Base,,,,,,,,,-61,02 03\n"));
     uint8_t longest[NETATMO_FRAME_MAX] = {NETATMO_LEN_MAX, 0x01};
     crc = netatmo_crc16(longest, NETATMO_LEN_MAX + 1);
     longest[NETATMO_LEN_MAX + 1] = (uint8_t)(crc >> 8);

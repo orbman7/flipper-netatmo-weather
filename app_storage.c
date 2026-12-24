@@ -432,10 +432,15 @@ void csv_stop(App* app) {
         csv_drop(app, 0);
 }
 
-/* Add a full or undocumented frame to today's CSV file. */
+/* Add a full or undocumented frame, or now and then a base station, to today's CSV
+ * file. */
 void csv_append(App* app, const RxFrame* frame) {
     const NetatmoReading* reading = &frame->reading;
-    if(!(reading->fields & NetatmoFieldBattery) && reading->kind != NetatmoKindOther) return;
+    if(reading->kind == NetatmoKindBase) {
+        if(!base_row_due(app, reading->id)) return;
+    } else if(!(reading->fields & NetatmoFieldBattery) && reading->kind != NetatmoKindOther) {
+        return;
+    }
 
     CsvRow row = {.id = reading->id, .tick = furi_get_tick()};
     furi_hal_rtc_get_datetime(&row.time);

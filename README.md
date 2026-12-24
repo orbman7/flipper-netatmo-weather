@@ -87,7 +87,7 @@ once in `/ext/apps_data/netatmo_weather/config.txt` and read when the app starts
 - *Delete after*: `Never` (default), 7, 30, 90 or 180 days. Press OK on a value
   marked with `?` to set it. The app shows how many CSV files and CO2
   calibrations are older, and *Delete* removes them for good, now and each time
-  the app starts. Files with other names and calibrations without a date are kept.
+  the app starts. Files with other names are kept.
   At the start, an old calibration is repeated instead of deleted if the room was
   aired (see *Automatic recalibration*). Ages come from the Flipper's clock, so
   make sure that it is right.
@@ -125,20 +125,21 @@ Only a room with a reasonably low level can be calibrated. If the current
 calibration puts the lowest level above 600 ppm, the app refuses: air the room
 first. A new module has no ppm value to judge by, so the app asks whether the
 room was aired; if it was not, all values will read much too low. If an old
-calibration is so far off that it blocks a new one, delete the module's line in
-`co2.txt`. A module can be chosen once a full reading of it has arrived.
+calibration is so far off that it blocks a new one, delete it first: press OK
+(*Delete*) in the same dialog and confirm with Right. A module can be chosen once
+a full reading of it has arrived, or at any time if it is calibrated.
 
 **Automatic recalibration.** When CO2 arrives from a module whose calibration is
 more than 7 days old, the app repeats it by itself with the lowest level of the
 last 7 complete days, under the same 600 ppm condition. If the room was not aired,
 it keeps the old calibration, adds the date of the failed try to the module's line
-in `co2.txt`, and later searches only the days since then, once a day. A line
-without a date is never changed automatically.
+in `co2.txt`, and later searches only the days since then, once a day.
 
 For better accuracy, edit `/ext/apps_data/netatmo_weather/co2.txt` with a value
 from the Netatmo app. One line per module: ID, raw number, ppm at that moment and
-optionally the date, for example `01123403 155716 736 2026-12-24`. Leave out the
-second date, of a failed try. Restart the app afterwards.
+the date, for example `01123403 155716 736 2026-12-24`. A second date is that of a
+failed automatic try; leave it out. Close the app before editing. A line without
+a date, as in older versions, gets the current one at the next start.
 
 ## Protocol
 

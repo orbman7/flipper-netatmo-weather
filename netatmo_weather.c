@@ -145,9 +145,10 @@ typedef struct {
 
     NetatmoCo2Cal co2_cal[CO2_CAL_MAX];
     uint8_t co2_cal_count;
-    uint32_t indoor_ids[SENSOR_MAX]; /* offered for calibration in Config */
+    uint32_t indoor_ids[SENSOR_MAX + CO2_CAL_MAX]; /* offered for calibration in Config */
     uint8_t indoor_count;
     NetatmoCo2Cal co2_new; /* waits for confirmation; raw 0 = nothing to set */
+    bool co2_delete; /* the question is about deleting co2_new.id instead */
     char calibrate_header[16];
     char calibrate_text[96];
     uint8_t prune; /* index in prune_days[] */
@@ -921,21 +922,10 @@ static void update_co2(App* app, Sensor* sensor) {
     }
 }
 
-static void co2_cal_load(App* app) {
-    char* text = malloc(512);
-    Storage* storage = furi_record_open(RECORD_STORAGE);
-    File* file = storage_file_alloc(storage);
-    size_t size = 0;
-    if(storage_file_open(file, CO2_CAL_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
-        size = storage_file_read(file, text, 511);
-    }
-    storage_file_close(file);
-    storage_file_free(file);
-    furi_record_close(RECORD_STORAGE);
-    text[size] = '\0';
-
-    app->co2_cal_count = netatmo_co2_cal_parse(text, app->co2_cal, CO2_CAL_MAX);
-    free(text);
+static uint32_t date_today(void) {
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+    return now.year * 10000 + now.month * 100 + now.day;
 }
 
 static void format_date(uint32_t date, char* out, size_t size) {
@@ -955,18 +945,17 @@ static bool co2_cal_save(App* app) {
     for(uint8_t i = 0; ok && i < app->co2_cal_count; ++i) {
         const NetatmoCo2Cal* cal = &app->co2_cal[i];
         char line[64];
-        char date[16] = "";
+        char date[16];
         char checked[16] = "";
-        if(cal->date) format_date(cal->date, date, sizeof(date));
-        if(cal->date && cal->checked) format_date(cal->checked, checked, sizeof(checked));
+        format_date(cal->date, date, sizeof(date));
+        if(cal->checked) format_date(cal->checked, checked, sizeof(checked));
         int size = snprintf(
             line,
             sizeof(line),
-            "%08lX %lu %u%s%s%s%s\n",
+            "%08lX %lu %u %s%s%s\n",
             (unsigned long)cal->id,
             (unsigned long)cal->raw,
             cal->ppm,
-            *date ? " " : "",
             date,
             *checked ? " " : "",
             checked);
@@ -976,6 +965,32 @@ static bool co2_cal_save(App* app) {
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
     return ok;
+}
+
+static void co2_cal_load(App* app) {
+    char* text = malloc(512);
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    size_t size = 0;
+    if(storage_file_open(file, CO2_CAL_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        size = storage_file_read(file, text, 511);
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    text[size] = '\0';
+
+    app->co2_cal_count = netatmo_co2_cal_parse(text, app->co2_cal, CO2_CAL_MAX);
+    free(text);
+
+    /* Older versions stored no date.  Such a calibration counts as made today. */
+    bool changed = false;
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(app->co2_cal[i].date) continue;
+        app->co2_cal[i].date = date_today();
+        changed = true;
+    }
+    if(changed && !co2_cal_save(app)) FURI_LOG_E(TAG, "cannot save %s", CO2_CAL_PATH);
 }
 
 static void csv_path(const DateTime* day, char* out, size_t size) {
@@ -1062,11 +1077,7 @@ static void calibrate_ask(App* app, uint32_t id) {
         const NetatmoCo2Cal* cal = &app->co2_cal[i];
         if(cal->id != id) continue;
         ppm = netatmo_co2_ppm(cal, raw);
-        if(cal->date) {
-            format_date(cal->date, last, sizeof(last));
-        } else {
-            snprintf(last, sizeof(last), "unknown date");
-        }
+        format_date(cal->date, last, sizeof(last));
     }
 
     snprintf(app->calibrate_header, sizeof(app->calibrate_header), "CO2 %08lX", (unsigned long)id);
@@ -1100,15 +1111,11 @@ static void calibrate_ask(App* app, uint32_t id) {
         app->calibrate_dialog, app->calibrate_header, 64, 4, AlignCenter, AlignTop);
     dialog_ex_set_text(
         app->calibrate_dialog, app->calibrate_text, 64, 33, AlignCenter, AlignCenter);
-    dialog_ex_set_left_button_text(app->calibrate_dialog, allowed ? "Cancel" : "Back");
+    dialog_ex_set_left_button_text(app->calibrate_dialog, "Back");
     dialog_ex_set_right_button_text(app->calibrate_dialog, allowed ? "Set" : NULL);
+    dialog_ex_set_center_button_text(app->calibrate_dialog, ppm ? "Delete" : NULL);
+    app->co2_delete = false;
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrate);
-}
-
-static uint32_t date_today(void) {
-    DateTime now;
-    furi_hal_rtc_get_datetime(&now);
-    return now.year * 10000 + now.month * 100 + now.day;
 }
 
 static int32_t date_to_days(uint32_t date) {
@@ -1145,12 +1152,12 @@ static bool calibration_store(App* app, NetatmoCo2Cal cal) {
  * CO2_CAL_DAYS days old, under the same condition as in calibrate_ask().  Today
  * is left out: during an airing the level may still be falling.  A failed try is
  * saved with its date, so the next one, a day later at the earliest, only reads
- * the days since then.  Without a date the calibration is never repeated. */
+ * the days since then. */
 static void calibrate_auto(App* app, uint32_t id) {
     NetatmoCo2Cal* cal = app->co2_cal;
     while(cal < app->co2_cal + app->co2_cal_count && cal->id != id)
         cal++;
-    if(cal == app->co2_cal + app->co2_cal_count || !cal->date) return;
+    if(cal == app->co2_cal + app->co2_cal_count) return;
 
     uint32_t today = date_today();
     if(cal->checked == today) return;
@@ -1191,9 +1198,52 @@ static void calibrate_set(App* app) {
     notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
 }
 
+static void calibrate_ask_delete(App* app) {
+    app->co2_delete = true;
+    dialog_ex_set_text(
+        app->calibrate_dialog,
+        "Delete the calibration?\nWithout it, only the raw\nnumber is shown.",
+        64,
+        33,
+        AlignCenter,
+        AlignCenter);
+    dialog_ex_set_left_button_text(app->calibrate_dialog, "Cancel");
+    dialog_ex_set_center_button_text(app->calibrate_dialog, NULL);
+    dialog_ex_set_right_button_text(app->calibrate_dialog, "Delete");
+}
+
+static void calibrate_delete(App* app) {
+    uint8_t kept = 0;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(app->co2_cal[i].id != app->co2_new.id) app->co2_cal[kept++] = app->co2_cal[i];
+    }
+    app->co2_cal_count = kept;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        update_co2(app, &app->sensors[i]);
+    }
+    furi_mutex_release(app->mutex);
+    bool ok = co2_cal_save(app);
+    notification_message(app->notifications, ok ? &sequence_success : &sequence_error);
+}
+
+static void config_open(App* app);
+
 static void calibrate_result(DialogExResult result, void* context) {
     App* app = context;
-    if(result == DialogExResultRight && app->co2_new.raw) calibrate_set(app);
+    if(result == DialogExResultCenter) {
+        /* Asks again, since OK also opened this dialog. */
+        if(!app->co2_delete) calibrate_ask_delete(app);
+        return;
+    }
+    if(result == DialogExResultRight) {
+        if(app->co2_delete) {
+            calibrate_delete(app);
+            config_open(app); /* a module that is not heard leaves the choice */
+            return;
+        }
+        if(app->co2_new.raw) calibrate_set(app);
+    }
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
 }
 
@@ -1212,7 +1262,7 @@ static DialogEx* dialog_alloc(App* app, DialogExResultCallback callback) {
 
 /* --- Deleting old data -------------------------------------------------- */
 
-/* False without a date, or if it is in the future: such data is kept. */
+/* False without a date (other files), or if it is in the future: that is kept. */
 static bool is_older(uint32_t date, uint8_t days) {
     return date && date_to_days(date_today()) - date_to_days(date) > days;
 }
@@ -1257,7 +1307,7 @@ static uint32_t prune_csv(uint8_t days, bool delete) {
     return delete ? failed : total;
 }
 
-/* Delete everything older than the setting.  Calibrations without a date stay. */
+/* Delete everything older than the setting. */
 static bool prune_now(App* app) {
     uint8_t days = prune_days[app->prune];
     if(!days) return true;
@@ -1386,7 +1436,8 @@ static void config_enter(void* context, uint32_t index) {
     }
 }
 
-/* Offers the indoor modules in the list, starting at the selected one. */
+/* Offers the indoor modules in the list, starting at the selected one, and other
+ * calibrated ones, so that their calibration can be deleted. */
 static void config_open(App* app) {
     uint8_t current = 0;
     app->indoor_count = 0;
@@ -1395,6 +1446,12 @@ static void config_open(App* app) {
         if(app->sensors[i].data.kind != NetatmoKindIndoor) continue;
         if(i == app->selected) current = app->indoor_count;
         app->indoor_ids[app->indoor_count++] = app->sensors[i].data.id;
+    }
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        uint8_t j = 0;
+        while(j < app->indoor_count && app->indoor_ids[j] != app->co2_cal[i].id)
+            j++;
+        if(j == app->indoor_count) app->indoor_ids[app->indoor_count++] = app->co2_cal[i].id;
     }
     furi_mutex_release(app->mutex);
     variable_item_set_values_count(app->config_module, app->indoor_count ? app->indoor_count : 1);

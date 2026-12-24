@@ -47,6 +47,8 @@ have to find the right bit rate.
 | Right (list) | Cycle reading, CO2, battery + RSSI, radio link to the base (`lnk`) |
 | Left (list) | Back to the previous reading; from the first one (temperature and humidity), open the [Config](#config) screen |
 | OK / Back | Open details / go back or exit |
+| Right / Left (details) | Open the [trends](#trends) of this device / go back |
+| OK (trends) | Switch between the last 1, 3, 6, 12 and 24 hours |
 | Hold OK (list / details) | Clear all / forget the selected device |
 
 The top bar shows `base + 3` while the base station is heard as well as three
@@ -90,6 +92,7 @@ once in `/ext/apps_data/netatmo_weather/config.txt` and read when the app starts
 - *CO2 beep*: `On` (default) or `Off`. A short beep for each received CO2 value
   at or above the alert level, which is every few minutes per module. It follows
   the Flipper's volume setting. The app must be open.
+- *History report*: press OK, see [History report](#history-report).
 - *Delete after*: `Never` (default), 7, 30, 90 or 180 days. Press OK on a value
   marked with `?` to set it. The app shows how many CSV files and CO2
   calibrations are older, and *Delete* removes them for good, now and each time
@@ -116,6 +119,34 @@ raw), wind speed and direction, battery, link, RSSI, and the raw bytes of
 undocumented frames. A field is empty when that frame did not contain the value;
 CO2 comes only every few minutes. The app must be open to record. The bottom of
 the list shows how many readings were saved, or `SD card error`.
+
+### Trends
+
+Right on the detail page shows how the values of the device changed in the last
+hour: temperature, CO2 and humidity, or wind speed, whatever it sends. The
+large number is the latest value, the small ones above it are the lowest and the
+highest. OK switches to 3, 6, 12 and 24 hours, Up/Down to another device. The
+graph is built from the CSV files and moves on by itself.
+A dotted line joins the values before and after a time without any, usually
+because the app was closed. Small changes are drawn flat: the full height is at
+least 1 °C, 100 ppm, 4 % or 5 km/h. There is no trend for rain, since the format
+of the rain gauge is unknown.
+
+### History report
+
+*History report* in Config reads all CSV files on the SD card and shows one page
+for each module: the first and last record, their number, and the lowest, average
+and highest value. Up/Down changes the module. Right shows the strongest signal
+the Flipper received from it, which hints at how close the module is: -50 dBm is
+near, -100 dBm far away or behind walls. It also depends on where the Flipper was.
+For indoor modules the CO2 calibration follows: its date, the reference point,
+from when it is repeated automatically, and the last failed try.
+
+About 1 MB is read in 9 seconds, or one to two seconds for a full day with three
+modules. New readings are still received and saved meanwhile, and Back cancels.
+Both screens work out CO2 with the current calibration, also for older records;
+without one, they use the ppm values saved in the file. Devices with a single
+record without values are left out, since they are mostly noise.
 
 ### CO2 calibration
 
@@ -239,6 +270,8 @@ ufbt launch   # build, install and start
 # decoder tests on a PC
 gcc -std=c11 -Wall -Wextra -Werror -O1 -o /tmp/test_protocol \
     netatmo_protocol.c tests/test_protocol.c -lm && /tmp/test_protocol
+gcc -std=gnu11 -Wall -Wextra -Werror -O1 -o /tmp/test_history \
+    netatmo_history.c netatmo_protocol.c tests/test_history.c -lm && /tmp/test_history
 ```
 
 Received frames are written to the log (`log info` on the USB command line) as
@@ -248,6 +281,7 @@ hex. `tests/record_co2.py` records them on a PC over USB.
 application.fam       Flipper app manifest
 netatmo_weather.c     screens, device list, radio setup, CSV and calibration files
 netatmo_protocol.c/.h decoder, CO2 formula, CSV format (no Flipper dependencies)
+netatmo_history.c/.h  reads the CSV files back: statistics and trends (same)
 tests/                PC tests and the USB recorder
 docs/, manifest.yml   App Catalog texts and manifest
 ```

@@ -19,3 +19,5 @@ v1.0:
 - CO2 calibrations without a date, from older versions, get the current date at the start.
 - Highlights CO2 values from 1600 ppm on and beeps when one is received. The level and the beep can be changed in Config.
 - Left opens Config only from the first list reading. From the others it goes back one reading.
+- Adds a trend screen (Right on the detail page) with graphs of the last 1, 3, 6, 12 or 24 hours. Left/Right on the detail page no longer change the device; use Up/Down.
+- Adds a history report to Config: records, first and last time, lowest, average and highest values of each module, its strongest signal and its CO2 calibration.

@@ -9,5 +9,5 @@ App(
     fap_description="Receive Netatmo weather station modules (868.95 MHz)",
     fap_author="tulpe, orbman7",
     fap_icon="icon.png",
-    sources=["netatmo_weather.c", "netatmo_protocol.c"],
+    sources=["netatmo_weather.c", "netatmo_protocol.c", "netatmo_history.c"],
 )

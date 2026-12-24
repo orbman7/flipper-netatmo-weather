@@ -22,6 +22,7 @@
  * ascending MDMCFG order, so hand-written addresses are easy to get wrong. */
 #include <cc1101_regs.h>
 #include "netatmo_protocol.h"
+#include "netatmo_history.h"
 
 #define TAG "NetatmoWeather"
 
@@ -32,6 +33,11 @@
 #define CO2_CAL_MAX_PPM 600
 #define SECONDS_PER_DAY (24 * 60 * 60)
 #define CO2_CAL_PATH    APP_DATA_PATH("co2.txt")
+
+/* Pieces in which the CSV files are read for the history */
+#define HISTORY_PIECE     4096
+#define HISTORY_PROBE     400 /* holds one complete line */
+#define HISTORY_FILES_MAX 1500
 
 #define CONFIG_PATH    APP_DATA_PATH("config.txt")
 #define CONFIG_TYPE    "Netatmo Weather config"
@@ -76,6 +82,8 @@ typedef enum {
     ViewIdConfig,
     ViewIdCalibrate,
     ViewIdPrune,
+    ViewIdReport,
+    ViewIdTrend,
 } ViewId;
 
 typedef enum {
@@ -85,6 +93,7 @@ typedef enum {
     ConfigItemAlert,
     ConfigItemBeep,
     ConfigItemPrune,
+    ConfigItemHistory,
 } ConfigItem;
 
 typedef enum {
@@ -118,6 +127,8 @@ typedef struct {
     ViewDispatcher* dispatcher;
     View* view_main;
     View* view_detail;
+    View* view_report;
+    View* view_trend;
     VariableItemList* config_list;
     VariableItem* config_module; /* CO2 calibration: which module */
     VariableItem* config_prune;
@@ -173,6 +184,28 @@ typedef struct {
 
     uint32_t csv_rows; /* written since the app started */
     bool csv_failed; /* last write did not work, e.g. no SD card */
+    FuriMutex* sd_mutex; /* held while a CSV file is open; taken before `mutex` */
+
+    /* A thread reads the CSV files for the report or the trend. */
+    FuriThread* history_thread;
+    volatile bool history_cancel;
+    volatile bool history_busy;
+    NetatmoCo2Cal history_cal[CO2_CAL_MAX]; /* copy for the thread */
+    uint8_t history_cal_count;
+
+    NetatmoReport* report; /* only while the screen is open */
+    bool report_ready;
+    volatile uint16_t report_files;
+    volatile uint16_t report_files_done;
+    uint8_t report_module;
+    bool report_details; /* second page */
+
+    NetatmoTrend* trend; /* shown, only while the screen is open */
+    NetatmoTrend* trend_new; /* being loaded */
+    uint8_t trend_hours_index;
+    uint32_t trend_id; /* what was asked for last */
+    uint32_t trend_span;
+    uint32_t trend_started;
 } App;
 
 /* Data older than this is deleted; 0 = never. */
@@ -1103,12 +1136,13 @@ static uint32_t csv_file_highest_raw(File* file, const char* path, uint32_t id) 
 }
 
 /* Search the files from first to last days ago; 0 is today. */
-static uint32_t csv_highest_raw(uint32_t id, uint8_t first, uint8_t last) {
+static uint32_t csv_highest_raw(App* app, uint32_t id, uint8_t first, uint8_t last) {
     uint32_t highest = 0;
     DateTime day;
     furi_hal_rtc_get_datetime(&day);
     uint32_t timestamp = datetime_datetime_to_timestamp(&day);
 
+    furi_mutex_acquire(app->sd_mutex, FuriWaitForever);
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
     for(uint8_t i = first; i <= last; ++i) {
@@ -1120,6 +1154,7 @@ static uint32_t csv_highest_raw(uint32_t id, uint8_t first, uint8_t last) {
     }
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
+    furi_mutex_release(app->sd_mutex);
     return highest;
 }
 
@@ -1128,7 +1163,7 @@ static uint32_t csv_highest_raw(uint32_t id, uint8_t first, uint8_t last) {
  * above fresh air by the current calibration: the room was not aired then.  A
  * new module has nothing to judge by, so the question asks for it. */
 static void calibrate_ask(App* app, uint32_t id) {
-    uint32_t raw = csv_highest_raw(id, 0, CO2_CAL_DAYS - 1);
+    uint32_t raw = csv_highest_raw(app, id, 0, CO2_CAL_DAYS - 1);
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     for(uint8_t i = 0; i < app->sensor_count; ++i) {
@@ -1240,7 +1275,7 @@ static void calibrate_auto(App* app, uint32_t id) {
         if(since > 0 && since < days) days = since;
     }
 
-    uint32_t raw = csv_highest_raw(id, 1, days);
+    uint32_t raw = csv_highest_raw(app, id, 1, days);
     uint16_t ppm = raw ? netatmo_co2_ppm(cal, raw) : 0;
     bool allowed = raw && ppm <= CO2_CAL_MAX_PPM;
     bool saved;
@@ -1477,6 +1512,570 @@ static void prune_result(DialogExResult result, void* context) {
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
 }
 
+/* --- History: report and trend ------------------------------------------- */
+
+/* The storage service refuses to open a file twice.  So that a new reading can
+ * be saved meanwhile, the file is only open for one piece at a time. */
+static size_t csv_read_piece(App* app, const char* path, uint32_t offset, char* out, size_t size) {
+    size_t length = 0;
+    furi_mutex_acquire(app->sd_mutex, FuriWaitForever);
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    if(storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING) &&
+       storage_file_seek(file, offset, true)) {
+        length = storage_file_read(file, out, size);
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    furi_mutex_release(app->sd_mutex);
+    return length;
+}
+
+/* Where to start reading for lines from this time on; a bit too early is fine.
+ * The lines are in order of time, unless the clock was changed. */
+static uint32_t csv_find_time(App* app, const char* path, uint32_t time, char* buffer) {
+    FileInfo info = {0};
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    if(storage_common_stat(storage, path, &info) != FSE_OK) info.size = 0;
+    furi_record_close(RECORD_STORAGE);
+
+    uint32_t low = 0;
+    uint32_t high = info.size;
+    while(high - low > HISTORY_PIECE && !app->history_cancel) {
+        uint32_t middle = low + (high - low) / 2;
+        size_t length = csv_read_piece(app, path, middle, buffer, HISTORY_PROBE);
+        buffer[length] = '\0';
+        const char* line = strchr(buffer, '\n');
+        uint32_t line_time;
+        if(line && netatmo_record_time(line + 1, &line_time) && line_time < time) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+static void csv_feed(
+    App* app,
+    const char* path,
+    uint32_t start_time,
+    NetatmoLineCallback callback,
+    void* context) {
+    char* buffer = malloc(HISTORY_PIECE + 1);
+    NetatmoLines* lines = malloc(sizeof(NetatmoLines));
+    lines->length = 0;
+    uint32_t offset = start_time ? csv_find_time(app, path, start_time, buffer) : 0;
+    while(!app->history_cancel) {
+        size_t size = csv_read_piece(app, path, offset, buffer, HISTORY_PIECE);
+        netatmo_lines_feed(lines, buffer, size, callback, context);
+        offset += size;
+        if(size < HISTORY_PIECE) break;
+    }
+    free(lines);
+    free(buffer);
+}
+
+static void report_line(const char* line, void* context) {
+    App* app = context;
+    NetatmoRecord record;
+    if(!netatmo_record_parse(line, &record)) return;
+    netatmo_record_calibrate(&record, app->history_cal, app->history_cal_count);
+    netatmo_report_add(app->report, &record);
+}
+
+static void history_report(App* app) {
+    uint32_t* dates = malloc(HISTORY_FILES_MAX * sizeof(uint32_t));
+    uint16_t count = 0;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* dir = storage_file_alloc(storage);
+    if(storage_dir_open(dir, STORAGE_APP_DATA_PATH_PREFIX)) {
+        FileInfo info;
+        char name[32];
+        while(count < HISTORY_FILES_MAX && storage_dir_read(dir, &info, name, sizeof(name))) {
+            uint32_t date = netatmo_csv_date(name);
+            if(date && !file_info_is_dir(&info)) dates[count++] = date;
+        }
+    }
+    storage_dir_close(dir);
+    storage_file_free(dir);
+    furi_record_close(RECORD_STORAGE);
+
+    app->report_files = count;
+    for(uint16_t i = 0; i < count && !app->history_cancel; ++i) {
+        DateTime day = {
+            .year = dates[i] / 10000,
+            .month = dates[i] / 100 % 100,
+            .day = dates[i] % 100,
+        };
+        char path[48];
+        csv_path(&day, path, sizeof(path));
+        csv_feed(app, path, 0, report_line, app);
+        app->report_files_done = i + 1;
+    }
+    free(dates);
+    netatmo_report_finish(app->report);
+    if(app->history_cancel) return;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->report_ready = true;
+    furi_mutex_release(app->mutex);
+    refresh_view(app->view_report);
+}
+
+static void trend_line(const char* line, void* context) {
+    App* app = context;
+    NetatmoRecord record;
+    if(!netatmo_record_parse(line, &record) || record.id != app->trend_new->id) return;
+    netatmo_record_calibrate(&record, app->history_cal, app->history_cal_count);
+    netatmo_trend_add(app->trend_new, &record);
+}
+
+static void history_trend(App* app) {
+    uint32_t start = app->trend_new->start;
+    uint32_t end = start + app->trend_new->span - 1;
+    for(uint32_t day = start / SECONDS_PER_DAY; day <= end / SECONDS_PER_DAY; ++day) {
+        char date[20];
+        char path[48];
+        netatmo_time_format(day * SECONDS_PER_DAY, date, sizeof(date));
+        snprintf(path, sizeof(path), APP_DATA_PATH("%.10s.csv"), date);
+        csv_feed(app, path, start, trend_line, app);
+    }
+    if(app->history_cancel) return;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    NetatmoTrend* shown = app->trend;
+    app->trend = app->trend_new;
+    app->trend_new = shown;
+    furi_mutex_release(app->mutex);
+    refresh_view(app->view_trend);
+}
+
+static int32_t history_thread_callback(void* context) {
+    App* app = context;
+    uint32_t start = furi_get_tick();
+    if(app->report) {
+        history_report(app);
+    } else {
+        history_trend(app);
+    }
+    FURI_LOG_I(
+        TAG,
+        "history %s in %lu ms%s",
+        app->report ? "report" : "trend",
+        (unsigned long)(furi_get_tick() - start),
+        app->history_cancel ? ", cancelled" : "");
+    app->history_busy = false;
+    return 0;
+}
+
+/* Waits for the piece being read at most. */
+static void history_stop(App* app) {
+    if(!app->history_thread) return;
+    app->history_cancel = true;
+    furi_thread_join(app->history_thread);
+    furi_thread_free(app->history_thread);
+    app->history_thread = NULL;
+    app->history_cancel = false;
+}
+
+/* Builds app->report if there is one, otherwise app->trend_new. */
+static void history_start(App* app) {
+    memcpy(app->history_cal, app->co2_cal, sizeof(app->history_cal));
+    app->history_cal_count = app->co2_cal_count;
+    app->history_busy = true;
+    app->history_thread =
+        furi_thread_alloc_ex("NetatmoHistory", 3072, history_thread_callback, app);
+    furi_thread_set_priority(app->history_thread, FuriThreadPriorityLow);
+    furi_thread_start(app->history_thread);
+}
+
+static void
+    format_metric(NetatmoMetric metric, int32_t tenths, bool fahrenheit, char* out, size_t size) {
+    if(metric == NetatmoMetricTemp && fahrenheit) tenths = tenths * 9 / 5 + 320;
+    if(metric == NetatmoMetricTemp || metric == NetatmoMetricWind) {
+        uint32_t value = tenths < 0 ? -tenths : tenths;
+        snprintf(
+            out,
+            size,
+            "%s%lu.%lu",
+            tenths < 0 ? "-" : "",
+            (unsigned long)(value / 10),
+            (unsigned long)(value % 10));
+    } else {
+        snprintf(out, size, "%ld", (long)((tenths + 5) / 10));
+    }
+}
+
+/* --- Report screen --- */
+
+static void report_open(App* app) {
+    history_stop(app);
+    NetatmoReport* report = malloc(sizeof(NetatmoReport));
+    memset(report, 0, sizeof(NetatmoReport));
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->report = report;
+    app->report_ready = false;
+    app->report_files = 0;
+    app->report_files_done = 0;
+    app->report_module = 0;
+    app->report_details = false;
+    furi_mutex_release(app->mutex);
+    history_start(app);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdReport);
+}
+
+static void report_close(App* app) {
+    history_stop(app);
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    NetatmoReport* report = app->report;
+    app->report = NULL;
+    furi_mutex_release(app->mutex);
+    free(report);
+}
+
+/* Second page: the signal, and the calibration of a CO2 module */
+static void
+    draw_report_details(Canvas* canvas, const App* app, const NetatmoReportModule* module) {
+    char line[40];
+    if(module->strongest) {
+        snprintf(line, sizeof(line), "Strongest signal: %d dBm", module->strongest);
+    } else {
+        snprintf(line, sizeof(line), "Strongest signal: unknown");
+    }
+    canvas_draw_str(canvas, 2, 22, line);
+    if(module->kind != NetatmoKindIndoor) return;
+
+    const NetatmoCo2Cal* cal = NULL;
+    for(uint8_t i = 0; i < app->history_cal_count; ++i) {
+        if(app->history_cal[i].id == module->id) cal = &app->history_cal[i];
+    }
+    if(!cal) {
+        canvas_draw_str(canvas, 2, 34, "CO2 is not calibrated.");
+        canvas_draw_str(canvas, 2, 44, "There are no ppm values yet.");
+        canvas_draw_str(canvas, 2, 54, "See CO2 calib. in Config.");
+        return;
+    }
+    char date[20];
+    format_date(cal->date, date, sizeof(date));
+    snprintf(line, sizeof(line), "CO2 calibrated: %s", date);
+    canvas_draw_str(canvas, 2, 30, line);
+    snprintf(
+        line,
+        sizeof(line),
+        "Reference: %u ppm%s",
+        cal->ppm,
+        cal->ppm == NETATMO_FRESH_AIR_PPM ? " (fresh air)" : "");
+    canvas_draw_str(canvas, 2, 38, line);
+    snprintf(line, sizeof(line), "at raw value: %lu", (unsigned long)cal->raw);
+    canvas_draw_str(canvas, 2, 46, line);
+    /* calibrate_auto() waits until it is more than CO2_CAL_DAYS days old. */
+    uint32_t due = netatmo_time(
+        cal->date / 10000, cal->date / 100 % 100, cal->date % 100 + CO2_CAL_DAYS + 1, 0, 0, 0);
+    netatmo_time_format(due, date, sizeof(date));
+    snprintf(line, sizeof(line), "Automatic from: %.10s", date);
+    canvas_draw_str(canvas, 2, 54, line);
+    if(cal->checked) {
+        format_date(cal->checked, date, sizeof(date));
+    } else {
+        snprintf(date, sizeof(date), "none");
+    }
+    snprintf(line, sizeof(line), "Last failed try: %s", date);
+    canvas_draw_str(canvas, 2, 62, line);
+}
+
+static void draw_report_values(Canvas* canvas, const App* app, const NetatmoReportModule* module) {
+    char line[40];
+    char time[20];
+    netatmo_time_format(module->first, time, sizeof(time));
+    snprintf(line, sizeof(line), "First: %s", time);
+    canvas_draw_str(canvas, 2, 22, line);
+    netatmo_time_format(module->last, time, sizeof(time));
+    snprintf(line, sizeof(line), "Last: %s", time);
+    canvas_draw_str(canvas, 2, 30, line);
+    snprintf(line, sizeof(line), "%lu rec.", (unsigned long)module->records);
+    canvas_draw_str(canvas, 2, 38, line);
+
+    static const char* const labels[] = {"Temp C", "CO2 ppm", "Hum %", "Wind km/h"};
+    uint8_t y = 38;
+    for(uint8_t i = 0; i < NetatmoMetricCount; ++i) {
+        const NetatmoStats* stats = &module->stats[i];
+        if(!stats->count) continue;
+        if(y == 38) {
+            canvas_draw_str_aligned(canvas, 74, 38, AlignRight, AlignBottom, "min");
+            canvas_draw_str_aligned(canvas, 100, 38, AlignRight, AlignBottom, "avg");
+            canvas_draw_str_aligned(canvas, 126, 38, AlignRight, AlignBottom, "max");
+        }
+        y += 8;
+        bool fahrenheit = app->fahrenheit;
+        canvas_draw_str(canvas, 2, y, i == NetatmoMetricTemp && fahrenheit ? "Temp F" : labels[i]);
+        const int32_t values[] = {stats->min, netatmo_stats_average(stats), stats->max};
+        for(uint8_t k = 0; k < 3; ++k) {
+            format_metric(i, values[k], fahrenheit, line, sizeof(line));
+            canvas_draw_str_aligned(canvas, 74 + k * 26, y, AlignRight, AlignBottom, line);
+        }
+    }
+}
+
+static void draw_report(Canvas* canvas, void* context) {
+    App* app = app_from_model(context);
+    canvas_clear(canvas);
+    canvas_set_color(canvas, ColorBlack);
+    canvas_set_font(canvas, FontPrimary);
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    const NetatmoReport* report = app->report;
+    char line[24];
+    if(!report) {
+        /* just closed */
+    } else if(!app->report_ready) {
+        uint16_t files = app->report_files;
+        uint16_t done = app->report_files_done;
+        canvas_draw_str_aligned(canvas, 64, 24, AlignCenter, AlignBottom, "Reading history...");
+        canvas_set_font(canvas, FontSecondary);
+        snprintf(line, sizeof(line), "%u of %u days", done, files);
+        canvas_draw_str_aligned(canvas, 64, 37, AlignCenter, AlignBottom, line);
+        canvas_draw_frame(canvas, 14, 43, 100, 7);
+        if(files) canvas_draw_box(canvas, 14, 43, 100 * done / files, 7);
+    } else if(!report->count) {
+        canvas_draw_str_aligned(canvas, 64, 36, AlignCenter, AlignBottom, "No saved readings");
+    } else {
+        const NetatmoReportModule* module = &report->modules[app->report_module];
+        snprintf(line, sizeof(line), "%08lX", (unsigned long)module->id);
+        canvas_draw_str(canvas, 2, 10, line);
+        canvas_set_font(canvas, FontSecondary);
+        snprintf(
+            line,
+            sizeof(line),
+            "%s %u/%u%s%s",
+            netatmo_kind_name(module->kind),
+            app->report_module + 1,
+            report->count,
+            report->full ? "+" : "",
+            app->report_details ? " <" : " >");
+        canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, line);
+        canvas_draw_line(canvas, 0, 13, 127, 13);
+        if(app->report_details) {
+            draw_report_details(canvas, app, module);
+        } else {
+            draw_report_values(canvas, app, module);
+        }
+    }
+    furi_mutex_release(app->mutex);
+}
+
+static bool report_input_callback(InputEvent* event, void* context) {
+    App* app = context;
+    if(event->key == InputKeyBack) {
+        if(event->type != InputTypeShort && event->type != InputTypeLong) return false;
+        view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
+        report_close(app);
+        return true;
+    }
+    if(event->type != InputTypeShort && event->type != InputTypeRepeat) return false;
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    uint8_t count = app->report && app->report_ready ? app->report->count : 0;
+    if(count) {
+        if(event->key == InputKeyUp) app->report_module = (app->report_module + count - 1) % count;
+        if(event->key == InputKeyDown) app->report_module = (app->report_module + 1) % count;
+        if(event->key == InputKeyLeft) app->report_details = false;
+        if(event->key == InputKeyRight) app->report_details = true;
+    }
+    furi_mutex_release(app->mutex);
+    refresh_view(app->view_report);
+    return true;
+}
+
+/* --- Trend screen --- */
+
+static const uint8_t trend_hours[] = {1, 3, 6, 12, 24};
+
+/* (Re)load the selected module if it or the time span changed, or if the graph
+ * can move on by a column. */
+static void trend_update(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    uint32_t id = app->sensor_count ? app->sensors[app->selected].data.id : 0;
+    furi_mutex_release(app->mutex);
+    uint32_t span = trend_hours[app->trend_hours_index] * 3600;
+    if(id == app->trend_id && span == app->trend_span) {
+        uint32_t interval = span / NETATMO_TREND_COLUMNS;
+        if(interval < 30) interval = 30;
+        if(app->history_busy || furi_get_tick() - app->trend_started < interval * 1000) return;
+    }
+    history_stop(app);
+    app->trend_id = id;
+    app->trend_span = span;
+    app->trend_started = furi_get_tick();
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+    uint32_t time = netatmo_time(now.year, now.month, now.day, now.hour, now.minute, now.second);
+    netatmo_trend_init(app->trend_new, id, time + 1 - span, span);
+    history_start(app);
+}
+
+static void trend_open(App* app) {
+    NetatmoTrend* trends[2];
+    for(uint8_t i = 0; i < 2; ++i) {
+        trends[i] = malloc(sizeof(NetatmoTrend));
+        netatmo_trend_init(trends[i], 0, 0, 1);
+    }
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->trend = trends[0];
+    app->trend_new = trends[1];
+    furi_mutex_release(app->mutex);
+    app->trend_span = 0; /* loads at once */
+    trend_update(app);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdTrend);
+}
+
+static void trend_close(App* app) {
+    history_stop(app);
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    NetatmoTrend* trends[] = {app->trend, app->trend_new};
+    app->trend = NULL;
+    app->trend_new = NULL;
+    furi_mutex_release(app->mutex);
+    free(trends[0]);
+    free(trends[1]);
+}
+
+static void tick_event_callback(void* context) {
+    App* app = context;
+    if(app->trend) trend_update(app);
+}
+
+/* One value: the graph on the left, the numbers on the right */
+static void draw_trend_metric(
+    Canvas* canvas,
+    const NetatmoTrend* trend,
+    NetatmoMetric metric,
+    uint8_t top,
+    uint8_t height,
+    bool inverse,
+    bool fahrenheit) {
+    static const char* const units[] = {"C", "ppm", "%", "km/h"};
+    /* Smallest range, in tenths, that fills the height: noise should look flat. */
+    static const int16_t min_range[] = {10, 1000, 40, 50};
+    const NetatmoTrendMetric* data = &trend->metrics[metric];
+
+    canvas_set_color(canvas, ColorBlack);
+    if(inverse) {
+        canvas_draw_box(canvas, 0, top, 128, height);
+        canvas_set_color(canvas, ColorWhite);
+    }
+
+    int32_t low = data->stats.min;
+    int32_t range = data->stats.max - low;
+    if(range < min_range[metric]) {
+        low -= (min_range[metric] - range) / 2;
+        range = min_range[metric];
+    }
+    uint8_t graph_height = height - 4;
+    uint8_t max_gap = netatmo_trend_max_gap(trend);
+    int16_t last_x = -1;
+    int16_t last_y = 0;
+    for(uint8_t x = 0; x < NETATMO_TREND_COLUMNS; ++x) {
+        int32_t value;
+        if(!netatmo_trend_column(data, x, &value)) continue;
+        int16_t y = top + 2 + graph_height - 1 - (value - low) * (graph_height - 1) / range;
+        if(last_x < 0) {
+            canvas_draw_dot(canvas, x, y);
+        } else if(x - last_x <= max_gap) {
+            canvas_draw_line(canvas, last_x, last_y, x, y);
+        } else {
+            /* Nothing received for a while: dots in between */
+            int16_t dx = x - last_x;
+            int16_t dy = y - last_y;
+            int16_t length = MAX(dx, abs(dy));
+            for(int16_t i = 3; i < length; i += 3) {
+                canvas_draw_dot(canvas, last_x + dx * i / length, last_y + dy * i / length);
+            }
+            canvas_draw_dot(canvas, x, y);
+        }
+        last_x = x;
+        last_y = y;
+    }
+
+    char lowest[16];
+    char highest[16];
+    char text[36];
+    format_metric(metric, data->stats.min, fahrenheit, lowest, sizeof(lowest));
+    format_metric(metric, data->stats.max, fahrenheit, highest, sizeof(highest));
+    if(strlen(lowest) + strlen(highest) > 8) {
+        /* Too wide, e.g. -12.3/-10.1: without decimals */
+        lowest[strcspn(lowest, ".")] = '\0';
+        highest[strcspn(highest, ".")] = '\0';
+    }
+    snprintf(text, sizeof(text), "%s/%s", lowest, highest);
+    canvas_set_custom_u8g2_font(canvas, u8g2_font_tom_thumb_4x6_tr);
+    canvas_draw_str_aligned(canvas, 127, top + 6, AlignRight, AlignBottom, text);
+
+    /* The latest value with a small unit; the low humidity graph is just high
+     * enough for both lines. */
+    const char* unit = metric == NetatmoMetricTemp && fahrenheit ? "F" : units[metric];
+    uint8_t y = top + MIN(height, 15);
+    canvas_draw_str_aligned(canvas, 127, y, AlignRight, AlignBottom, unit);
+    uint8_t unit_width = canvas_string_width(canvas, unit);
+    format_metric(metric, data->last, fahrenheit, text, sizeof(text));
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 126 - unit_width, y, AlignRight, AlignBottom, text);
+    canvas_set_color(canvas, ColorBlack);
+}
+
+static void draw_trend(Canvas* canvas, void* context) {
+    App* app = app_from_model(context);
+    canvas_clear(canvas);
+    canvas_set_color(canvas, ColorBlack);
+    canvas_set_font(canvas, FontPrimary);
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    const NetatmoTrend* trend = app->trend;
+    if(trend && !app->sensor_count) {
+        canvas_draw_str_aligned(canvas, 64, 32, AlignCenter, AlignBottom, "No sensor selected");
+    } else if(trend) {
+        const NetatmoReading* data = &app->sensors[app->selected].data;
+        uint8_t hours = trend_hours[app->trend_hours_index];
+        char line[24];
+        snprintf(line, sizeof(line), "%08lX", (unsigned long)data->id);
+        canvas_draw_str(canvas, 2, 10, line);
+        canvas_set_font(canvas, FontSecondary);
+        snprintf(line, sizeof(line), "%s  %uh", netatmo_kind_name(data->kind), hours);
+        canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, line);
+        canvas_draw_line(canvas, 0, 13, 127, 13);
+
+        uint8_t count = 0;
+        for(uint8_t i = 0; i < NetatmoMetricCount; ++i) {
+            if(trend->metrics[i].stats.count) count++;
+        }
+        if(trend->id != data->id || trend->span != hours * 3600u) {
+            canvas_draw_str_aligned(canvas, 64, 40, AlignCenter, AlignBottom, "Reading...");
+        } else if(!count) {
+            snprintf(line, sizeof(line), "No values in %u h", hours);
+            canvas_draw_str_aligned(canvas, 64, 40, AlignCenter, AlignBottom, line);
+        } else {
+            /* Every other graph is inverse, which separates them.  Humidity gets
+             * a low one if there are others. */
+            uint8_t total = 50;
+            uint8_t humidity_height = total;
+            if(count > 1 && trend->metrics[NetatmoMetricHumidity].stats.count) {
+                humidity_height = 14;
+                total -= humidity_height;
+                count--;
+            }
+            uint8_t top = 14;
+            bool inverse = true;
+            for(uint8_t i = 0; i < NetatmoMetricCount; ++i) {
+                if(!trend->metrics[i].stats.count) continue;
+                uint8_t height = i == NetatmoMetricHumidity ? humidity_height : total / count;
+                draw_trend_metric(canvas, trend, i, top, height, inverse, app->fahrenheit);
+                top += height;
+                inverse = !inverse;
+            }
+        }
+    }
+    furi_mutex_release(app->mutex);
+}
+
 /* --- Config screen ------------------------------------------------------ */
 
 static void config_show_module(App* app) {
@@ -1496,6 +2095,7 @@ static void config_module_changed(VariableItem* item) {
 static void config_enter(void* context, uint32_t index) {
     App* app = context;
     if(index == ConfigItemPrune) prune_ask(app);
+    if(index == ConfigItemHistory) report_open(app);
     if(index != ConfigItemCalibrate) return;
     if(app->indoor_count) {
         calibrate_ask(
@@ -1558,6 +2158,8 @@ static VariableItemList* config_list_alloc(App* app) {
     app->config_prune =
         variable_item_list_add(list, "Delete after", PRUNE_COUNT, prune_changed, app);
     prune_reset(app);
+    item = variable_item_list_add(list, "History report", 1, NULL, app);
+    variable_item_set_current_value_text(item, "OK");
     variable_item_list_set_enter_callback(list, config_enter, app);
     view_set_previous_callback(variable_item_list_get_view(list), config_back);
     return list;
@@ -1734,6 +2336,7 @@ static void csv_append(App* app, const RxFrame* frame) {
     bool ok = netatmo_csv_row(reading, time, ppm, frame->rssi, line, sizeof(line));
 
     if(ok) {
+        furi_mutex_acquire(app->sd_mutex, FuriWaitForever);
         Storage* storage = furi_record_open(RECORD_STORAGE);
         File* file = storage_file_alloc(storage);
         ok = storage_file_open(file, path, FSAM_WRITE, FSOM_OPEN_APPEND);
@@ -1748,6 +2351,7 @@ static void csv_append(App* app, const RxFrame* frame) {
         storage_file_close(file);
         storage_file_free(file);
         furi_record_close(RECORD_STORAGE);
+        furi_mutex_release(app->sd_mutex);
     }
     if(!ok) FURI_LOG_W(TAG, "Cannot write %s", path);
 
@@ -1938,6 +2542,8 @@ static void refresh_timer_callback(void* context) {
     furi_mutex_release(app->mutex);
     refresh_view(app->view_main);
     refresh_view(app->view_detail);
+    refresh_view(app->view_report);
+    refresh_view(app->view_trend);
 }
 
 static void radio_start(App* app) {
@@ -2094,14 +2700,15 @@ static bool detail_input_callback(InputEvent* event, void* context) {
     if(event->type == InputTypeShort || event->type == InputTypeRepeat) {
         switch(event->key) {
         case InputKeyUp:
-        case InputKeyLeft:
             select_previous(app);
             refresh_view(app->view_detail);
             return true;
         case InputKeyDown:
-        case InputKeyRight:
             select_next(app);
             refresh_view(app->view_detail);
+            return true;
+        case InputKeyRight:
+            if(event->type == InputTypeShort) trend_open(app);
             return true;
         default:
             break;
@@ -2114,6 +2721,37 @@ static bool detail_input_callback(InputEvent* event, void* context) {
     }
 
     return false;
+}
+
+static bool trend_input_callback(InputEvent* event, void* context) {
+    App* app = context;
+    if(event->type != InputTypeShort && event->type != InputTypeRepeat) return false;
+    switch(event->key) {
+    case InputKeyLeft:
+    case InputKeyBack:
+        /* Only a new press: a held key would go on in the next screen. */
+        if(event->type == InputTypeShort) {
+            refresh_view(app->view_detail);
+            view_dispatcher_switch_to_view(app->dispatcher, ViewIdDetail);
+            trend_close(app);
+        }
+        return true;
+    case InputKeyUp:
+        select_previous(app);
+        break;
+    case InputKeyDown:
+        select_next(app);
+        break;
+    case InputKeyOk:
+        if(event->type != InputTypeShort) return true;
+        app->trend_hours_index = (app->trend_hours_index + 1) % sizeof(trend_hours);
+        break;
+    default:
+        return true;
+    }
+    trend_update(app);
+    refresh_view(app->view_trend);
+    return true;
 }
 
 static View* create_view(App* app, ViewDrawCallback draw, ViewInputCallback input) {
@@ -2131,6 +2769,7 @@ static App* app_alloc(void) {
     memset(app, 0, sizeof(App));
 
     app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    app->sd_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     app->rx_queue = furi_message_queue_alloc(8, sizeof(RxFrame));
 
     app->notifications = furi_record_open(RECORD_NOTIFICATION);
@@ -2138,6 +2777,8 @@ static App* app_alloc(void) {
 
     app->view_main = create_view(app, draw_main, main_input_callback);
     app->view_detail = create_view(app, draw_detail, detail_input_callback);
+    app->view_report = create_view(app, draw_report, report_input_callback);
+    app->view_trend = create_view(app, draw_trend, trend_input_callback);
 
     config_load(app);
     app->config_list = config_list_alloc(app);
@@ -2148,7 +2789,11 @@ static App* app_alloc(void) {
     view_dispatcher_set_event_callback_context(app->dispatcher, app);
     view_dispatcher_set_custom_event_callback(app->dispatcher, custom_event_callback);
     view_dispatcher_add_view(app->dispatcher, ViewIdMain, app->view_main);
+    view_dispatcher_set_tick_event_callback(
+        app->dispatcher, tick_event_callback, furi_ms_to_ticks(1000));
     view_dispatcher_add_view(app->dispatcher, ViewIdDetail, app->view_detail);
+    view_dispatcher_add_view(app->dispatcher, ViewIdReport, app->view_report);
+    view_dispatcher_add_view(app->dispatcher, ViewIdTrend, app->view_trend);
     view_dispatcher_add_view(
         app->dispatcher, ViewIdConfig, variable_item_list_get_view(app->config_list));
     view_dispatcher_add_view(
@@ -2176,14 +2821,20 @@ static void app_free(App* app) {
     furi_timer_free(app->timer);
 
     radio_stop(app);
+    if(app->report) report_close(app);
+    if(app->trend) trend_close(app);
 
     view_dispatcher_remove_view(app->dispatcher, ViewIdMain);
     view_dispatcher_remove_view(app->dispatcher, ViewIdDetail);
     view_dispatcher_remove_view(app->dispatcher, ViewIdConfig);
     view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrate);
     view_dispatcher_remove_view(app->dispatcher, ViewIdPrune);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdReport);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdTrend);
     view_free(app->view_main);
     view_free(app->view_detail);
+    view_free(app->view_report);
+    view_free(app->view_trend);
     variable_item_list_free(app->config_list);
     dialog_ex_free(app->calibrate_dialog);
     dialog_ex_free(app->prune_dialog);
@@ -2193,6 +2844,7 @@ static void app_free(App* app) {
     furi_record_close(RECORD_NOTIFICATION);
     furi_message_queue_free(app->rx_queue);
     furi_mutex_free(app->mutex);
+    furi_mutex_free(app->sd_mutex);
     free(app);
 }
 

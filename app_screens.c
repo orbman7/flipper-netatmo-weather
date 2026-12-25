@@ -148,6 +148,8 @@ static void draw_inverse(Canvas* canvas, uint8_t x, uint8_t y, const char* text,
 /* XBM: one byte per row, leftmost pixel in the lowest bit */
 static const uint8_t radio_symbol[] = {0x3E, 0x41, 0x1C, 0x22, 0x08}; /* 7x5 */
 static const uint8_t tiny_circle[] = {0x02, 0x05, 0x02}; /* 3x3 */
+/* 6 x 6: the value is old */
+static const uint8_t small_clock[] = {0x1e, 0x25, 0x25, 0x2d, 0x21, 0x1e};
 static const uint8_t small_percent[] = {0x05, 0x04, 0x02, 0x01, 0x05}; /* 3x5 */
 
 /* 14x7: an outline with up to four bars */
@@ -247,16 +249,26 @@ static void draw_sensor_row(
     uint8_t text_y = y + (selected ? 1 : 0);
     canvas_draw_str(canvas, 2, text_y, id);
 
+    uint32_t age = sensor_age(sensor);
+    if(reading_mode == ListReadingCo2 && (sensor->data.fields & NetatmoFieldCo2)) {
+        age = furi_get_tick() - sensor->last_co2;
+    } else if(reading_mode == ListReadingSignal) {
+        age = furi_get_tick() - sensor->last_seen;
+    }
+    bool old = age > STALE_MS;
+
     /* The value ends at the right edge, 6 pixels per character.  A smaller
      * percent sign than the font's leaves 3 more pixels on the left. */
     uint8_t value_x = 56 + pad * 6;
     if(reading_mode == ListReadingSignal) value_x -= 2; /* room for the arrow */
+    uint8_t clock_gap = old && pad ? 1 : 0;
+    value_x -= clock_gap;
     size_t length = strlen(value);
     bool percent = length && value[length - 1] == '%';
     if(percent) {
         value[length - 1] = '\0';
         value_x += 3;
-        canvas_draw_xbm(canvas, 119, text_y - 5, 3, 5, small_percent);
+        canvas_draw_xbm(canvas, 119 - clock_gap, text_y - 5, 3, 5, small_percent);
     }
     /* If the symbols below still need room, move the first part of the value
      * into the space before the second one. */
@@ -285,17 +297,11 @@ static void draw_sensor_row(
         canvas_draw_xbm(canvas, room ? 58 : 56, text_y - 5, 3, 3, tiny_circle);
     }
 
-    uint32_t age = sensor_age(sensor);
-    if(reading_mode == ListReadingCo2 && (sensor->data.fields & NetatmoFieldCo2)) {
-        age = furi_get_tick() - sensor->last_co2;
-    } else if(reading_mode == ListReadingSignal) {
-        age = furi_get_tick() - sensor->last_seen;
-    }
-    if(reading_mode == ListReadingSignal && age <= STALE_MS) {
+    if(reading_mode == ListReadingSignal && !old) {
         draw_signal_bar(canvas, 66, text_y, sensor->rssi);
     }
-    if(age > STALE_MS) {
-        canvas_draw_str(canvas, 122, text_y, "!");
+    if(old) {
+        canvas_draw_xbm(canvas, 122, text_y - 6, 6, 6, small_clock);
     } else if(nearest) {
         draw_nearest(canvas, text_y);
     }

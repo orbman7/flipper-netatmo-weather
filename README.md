@@ -40,7 +40,7 @@ Signs in the list:
 
 - `O` outdoor, `I` indoor, `W` wind, `B` base, `M` module without a full reading
   yet, `?` unknown frame.
-- `!`: the reading is more than 10 minutes old.
+- Small clock: the reading is more than 10 minutes old.
 - Small circle: a frame has just arrived. Radio symbol: a long one, such as a
   full reading.
 - Battery and wireless symbol: battery level and how well the module probably

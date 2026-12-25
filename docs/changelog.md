@@ -11,6 +11,7 @@ Unreleased:
 - CO2 calibration: also opens with Left on the detail page of an indoor module.
 - The CO2 list shows "--" instead of "raw --" before the first value.
 - The signal list is now called "Find a module" and has a bar for each device.
+- A small clock instead of "!" marks readings that are more than 10 minutes old.
 - The setting "Delete after" is now called "Purge after".
 
 v1.0:

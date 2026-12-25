@@ -26,6 +26,11 @@ static uint32_t quit_back(void* context) {
     return ViewIdMain;
 }
 
+static uint32_t calibrate_back(void* context) {
+    UNUSED(context);
+    return ViewIdCalibrateMenu;
+}
+
 static void quit_result(DialogExResult result, void* context) {
     App* app = context;
     if(result == DialogExResultRight) view_dispatcher_stop(app->dispatcher);
@@ -157,6 +162,10 @@ static App* app_alloc(void) {
 
     config_load(app);
     app->config_list = config_list_alloc(app);
+    app->calibrate_menu = submenu_alloc();
+    view_set_previous_callback(submenu_get_view(app->calibrate_menu), dialog_back);
+    app->calibrate_number = number_input_alloc();
+    view_set_previous_callback(number_input_get_view(app->calibrate_number), calibrate_back);
     app->calibrate_dialog = dialog_alloc(app, calibrate_result);
     app->prune_dialog = dialog_alloc(app, prune_result);
     app->quit_dialog = quit_dialog_alloc(app);
@@ -175,6 +184,10 @@ static App* app_alloc(void) {
         app->dispatcher, ViewIdConfig, variable_item_list_get_view(app->config_list));
     view_dispatcher_add_view(
         app->dispatcher, ViewIdCalibrate, dialog_ex_get_view(app->calibrate_dialog));
+    view_dispatcher_add_view(
+        app->dispatcher, ViewIdCalibrateMenu, submenu_get_view(app->calibrate_menu));
+    view_dispatcher_add_view(
+        app->dispatcher, ViewIdCalibrateNumber, number_input_get_view(app->calibrate_number));
     view_dispatcher_add_view(app->dispatcher, ViewIdPrune, dialog_ex_get_view(app->prune_dialog));
     view_dispatcher_add_view(app->dispatcher, ViewIdQuit, dialog_ex_get_view(app->quit_dialog));
     view_dispatcher_add_view(app->dispatcher, ViewIdAbout, widget_get_view(app->about));
@@ -210,6 +223,8 @@ static void app_free(App* app) {
     view_dispatcher_remove_view(app->dispatcher, ViewIdDetail);
     view_dispatcher_remove_view(app->dispatcher, ViewIdConfig);
     view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrate);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrateMenu);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrateNumber);
     view_dispatcher_remove_view(app->dispatcher, ViewIdPrune);
     view_dispatcher_remove_view(app->dispatcher, ViewIdQuit);
     view_dispatcher_remove_view(app->dispatcher, ViewIdAbout);
@@ -220,6 +235,8 @@ static void app_free(App* app) {
     view_free(app->view_report);
     view_free(app->view_trend);
     variable_item_list_free(app->config_list);
+    submenu_free(app->calibrate_menu);
+    number_input_free(app->calibrate_number);
     dialog_ex_free(app->calibrate_dialog);
     dialog_ex_free(app->prune_dialog);
     dialog_ex_free(app->quit_dialog);

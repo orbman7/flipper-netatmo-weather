@@ -185,7 +185,12 @@ bool apply_frame(App* app, const RxFrame* frame) {
     sensor->last_seen = furi_get_tick();
     if(in->raw[0] >= NETATMO_LEN_TEMP_HUM) sensor->last_long = sensor->last_seen;
     if(in->fields & NetatmoFieldBattery) sensor->last_reading = sensor->last_seen;
-    if(in->fields & NetatmoFieldCo2) sensor->last_co2 = sensor->last_seen;
+    if(in->fields & NetatmoFieldCo2) {
+        sensor->last_co2 = sensor->last_seen;
+        sensor->co2_samples[sensor->co2_next] =
+            (NetatmoCo2Sample){.time = sensor->last_seen, .raw = in->co2_raw};
+        sensor->co2_next = (sensor->co2_next + 1) % CO2_SAMPLES;
+    }
     sensor->frames++;
     app->frames_total++;
 

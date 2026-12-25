@@ -264,6 +264,26 @@ int main(void) {
     assert(
         !strcmp(row, "2026-12-23 17:45:02,01123404,Indoor,19.0,53,785,146241,,,5087,-70,-84,\n"));
     assert(netatmo_csv_date("2026-12-24.csv") == 20261224);
+
+    /* CO2 samples to compare with an entered value; the clock may wrap around */
+    {
+        const uint32_t minute = 60000;
+        uint32_t now = 3 * minute;
+        NetatmoCo2Sample samples[4] = {
+            {now - 2 * minute, 150000},
+            {now - 7 * minute, 150301},
+            {now - 12 * minute, 170000},
+            {0, 0}};
+        NetatmoCo2Match match;
+        assert(netatmo_co2_match(samples, 4, now, &match) && match.raw == 150151);
+        assert(match.lowest == 150000 && match.highest == 150301);
+        now += 10 * minute; /* only older ones: the newest */
+        assert(netatmo_co2_match(samples, 4, now, &match) && match.raw == 150000);
+        assert(match.lowest == 150000 && match.highest == 150000);
+        now += 9 * minute;
+        assert(!netatmo_co2_match(samples, 4, now, &match));
+        assert(!netatmo_co2_match(samples + 3, 1, 5, &match));
+    }
     const char* other[] = {
         "",
         "co2.txt",

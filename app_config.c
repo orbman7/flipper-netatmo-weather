@@ -208,7 +208,7 @@ static void config_enter(void* context, uint32_t index) {
     if(index == ConfigItemAbout) view_dispatcher_switch_to_view(app->dispatcher, ViewIdAbout);
     if(index != ConfigItemCalibrate) return;
     if(app->indoor_count) {
-        calibrate_ask(
+        calibrate_open(
             app, app->indoor_ids[variable_item_get_current_value_index(app->config_module)]);
     } else {
         notification_message(app->notifications, &sequence_error);

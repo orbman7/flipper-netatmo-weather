@@ -106,6 +106,29 @@ typedef struct {
 /* Estimated CO2 in ppm, clamped to 300..5000. */
 uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw);
 
+/* Received CO2 signals, to compare with a value from the Netatmo app */
+typedef struct {
+    uint32_t time; /* ms */
+    uint32_t raw; /* 0 = none */
+} NetatmoCo2Sample;
+
+typedef struct {
+    uint32_t raw; /* average */
+    uint32_t lowest;
+    uint32_t highest;
+} NetatmoCo2Match;
+
+/*
+ * The Netatmo app shows a value that is up to 10 minutes old, so this takes the
+ * average of the samples of that time.  Without any, as frames get lost, the newest
+ * one counts if it is up to 20 minutes old.  False if there is none.
+ */
+bool netatmo_co2_match(
+    const NetatmoCo2Sample* samples,
+    uint8_t count,
+    uint32_t now,
+    NetatmoCo2Match* match);
+
 /*
  * Parse calibration text, one module per line: ID (hex), raw signal, ppm and
  * optionally two dates as 2026-12-24: of the calibration and of the last failed

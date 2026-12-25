@@ -9,6 +9,8 @@
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
 #include <gui/modules/dialog_ex.h>
+#include <gui/modules/number_input.h>
+#include <gui/modules/submenu.h>
 #include <gui/modules/variable_item_list.h>
 #include <gui/modules/widget.h>
 #include <notification/notification.h>
@@ -21,10 +23,14 @@
 #define TAG "NetatmoWeather"
 
 #define CO2_CAL_MAX     8
+#define CO2_SAMPLES     6 /* one comes every 5 minutes or so */
 #define CO2_CAL_DAYS    7 /* CSV files to search for the lowest level */
 /* A lowest level above this is no fresh air.  A room that was only partly aired
  * reached 570 ppm: taking that for 420 would make all values 200 ppm too low. */
 #define CO2_CAL_MAX_PPM 500
+#define CO2_ENTER_MIN   300 /* ppm value from the Netatmo app */
+#define CO2_ENTER_MAX   5000
+#define CO2_STEADY_PPM  100 /* more change within 10 minutes makes a match doubtful */
 #define SECONDS_PER_DAY (24 * 60 * 60)
 #define CO2_CAL_PATH    APP_DATA_PATH("co2.txt")
 
@@ -58,6 +64,8 @@ typedef enum {
     ViewIdDetail,
     ViewIdConfig,
     ViewIdCalibrate,
+    ViewIdCalibrateMenu,
+    ViewIdCalibrateNumber,
     ViewIdPrune,
     ViewIdReport,
     ViewIdTrend,
@@ -97,6 +105,8 @@ typedef struct {
     uint32_t last_long; /* frame long enough for a full reading */
     uint32_t last_reading; /* full reading; short status frames do not count */
     uint32_t last_co2;
+    NetatmoCo2Sample co2_samples[CO2_SAMPLES];
+    uint8_t co2_next; /* oldest sample */
     uint32_t last_row; /* base station: last CSV row, 0 = none */
     uint32_t frames;
 } Sensor;
@@ -123,6 +133,8 @@ typedef struct {
     VariableItemList* config_list;
     VariableItem* config_module; /* CO2 calibration: which module */
     VariableItem* config_prune;
+    Submenu* calibrate_menu;
+    NumberInput* calibrate_number;
     DialogEx* calibrate_dialog;
     DialogEx* prune_dialog;
     DialogEx* quit_dialog;
@@ -165,6 +177,7 @@ typedef struct {
     uint8_t indoor_count;
     NetatmoCo2Cal co2_new; /* waits for confirmation; raw 0 = nothing to set */
     bool co2_delete; /* the question is about deleting co2_new.id instead */
+    NetatmoCo2Match co2_match; /* for the ppm value being entered */
     char calibrate_header[16];
     char calibrate_text[96];
     uint8_t prune; /* index in prune_days[] */
@@ -274,7 +287,7 @@ bool previous_list_reading(App* app);
 /* --- app_calibration.c --- */
 
 void scan_stop(App* app);
-void calibrate_ask(App* app, uint32_t id);
+void calibrate_open(App* app, uint32_t id);
 void calibrate_auto(App* app, uint32_t id);
 void scan_finish(App* app);
 void calibrate_result(DialogExResult result, void* context);

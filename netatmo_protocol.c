@@ -318,6 +318,39 @@ uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw) {
     return (uint16_t)(ppm + 0.5f);
 }
 
+bool netatmo_co2_match(
+    const NetatmoCo2Sample* samples,
+    uint8_t count,
+    uint32_t now,
+    NetatmoCo2Match* match) {
+    const uint32_t minute = 60 * 1000;
+    uint32_t newest = 20 * minute + 1;
+    uint32_t late = 0;
+    uint64_t sum = 0;
+    uint8_t used = 0;
+    memset(match, 0, sizeof(*match));
+    for(uint8_t i = 0; i < count; ++i) {
+        uint32_t raw = samples[i].raw;
+        if(!raw) continue;
+        uint32_t age = now - samples[i].time;
+        if(age < newest) {
+            newest = age;
+            late = raw;
+        }
+        if(age > 10 * minute) continue;
+        if(!used || raw < match->lowest) match->lowest = raw;
+        if(raw > match->highest) match->highest = raw;
+        sum += raw;
+        used++;
+    }
+    if(used) {
+        match->raw = (uint32_t)((sum + used / 2) / used);
+    } else {
+        match->raw = match->lowest = match->highest = late;
+    }
+    return match->raw != 0;
+}
+
 /* "2026-12-24" as 20261224, or 0 if there is no valid date.  Moves *pos behind
  * a valid one. */
 static uint32_t parse_date(const char** pos) {

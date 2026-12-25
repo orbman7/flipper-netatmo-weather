@@ -87,24 +87,20 @@ highest and lowest one, and the CO2 calibration.
 
 ### CO2 calibration
 
-Modules send CO2 as a raw number, so each one needs a reference point:
+Modules send CO2 as a raw number, so each one needs a reference point. In Config, choose
+the module (last six digits of its ID) under *CO2 calib.* and press OK:
 
-1. Air the room well for at least 15 minutes while the app is open.
-2. In Config, choose the module (last six digits of its ID) under *CO2 calib.* and
-   press OK.
-3. Press *Set*. The lowest level of the last 7 days now counts as fresh air
-   (420 ppm).
+- **Enter ppm value** (more accurate): type the current value from the Netatmo app. That
+  value can be up to 10 minutes old, so the app compares it with the average of the
+  readings of the last 10 minutes. It works best while the level is steady.
+- **Fresh air (420 ppm)**: the lowest level of the last 7 days counts as fresh air. Air
+  the room well for at least 15 minutes before, while the app is open. The app refuses if
+  that level is above 500 ppm by the current calibration. A new module has nothing to
+  compare with: if its room was not aired, all its values will be much too low.
+- **Delete**: removes the calibration, for example a wrong one.
 
-The app refuses if that level is above 500 ppm by the current calibration. If an old
-calibration is wrong, delete it there with OK first. A new module has nothing to
-compare with: if its room was not aired, all its values will be much too low.
-
-After 7 days the app repeats the calibration by itself if the room was aired, and
-otherwise keeps the old one.
-
-For better accuracy, close the app and enter a value from the Netatmo app in
-`/ext/apps_data/netatmo_weather/co2.txt`: ID, raw number, ppm and date, for example
-`01123403 155716 736 2026-12-24`.
+After 7 days the app repeats the calibration with fresh air by itself if the room was
+aired, and otherwise keeps the old one.
 
 ## Protocol
 

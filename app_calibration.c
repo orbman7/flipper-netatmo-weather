@@ -240,12 +240,26 @@ static void calibrate_show(App* app, const char* left, const char* right) {
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrate);
 }
 
+/* The current calibration of a module, NULL if it has none */
+static const NetatmoCo2Cal* calibration_find(const App* app, uint32_t id) {
+    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(app->co2_cal[i].id == id) return &app->co2_cal[i];
+    }
+    return NULL;
+}
+
 static void calibrate_ask_delete(App* app) {
+    const NetatmoCo2Cal* cal = calibration_find(app, app->co2_new.id);
+    if(!cal) return;
     app->co2_delete = true;
+    char date[16];
+    format_date(cal->date, date, sizeof(date));
     snprintf(
         app->calibrate_text,
         sizeof(app->calibrate_text),
-        "Delete the calibration?\nWithout it, only the raw\nnumber is shown.");
+        "Delete the calibration of\n%s (%u ppm)?\nThen only raw is shown.",
+        date,
+        cal->ppm);
     calibrate_show(app, "Cancel", "Delete");
 }
 
@@ -298,35 +312,81 @@ static void calibrate_ask_number(App* app) {
 }
 
 enum {
-    CalibrateMenuFresh,
-    CalibrateMenuNumber,
-    CalibrateMenuDelete,
+    CalibrateFresh,
+    CalibrateNumber,
+    CalibrateDelete, /* only with a calibration */
 };
-
-static void calibrate_menu_result(void* context, uint32_t index) {
-    App* app = context;
-    if(!app->scan_auto) scan_stop(app); /* of a question left with Back */
-    app->co2_new = (NetatmoCo2Cal){.id = app->co2_new.id};
-    app->co2_delete = false;
-    if(index == CalibrateMenuFresh) calibrate_ask_fresh(app, app->co2_new.id);
-    if(index == CalibrateMenuNumber) calibrate_ask_number(app);
-    if(index == CalibrateMenuDelete) calibrate_ask_delete(app);
-}
+static const char* const calibrate_options[] = {
+    "Fresh air (420 ppm)",
+    "Enter ppm value",
+    "Delete calibration"};
 
 /* What to do with the module chosen in Config */
 void calibrate_open(App* app, uint32_t id) {
     app->co2_new = (NetatmoCo2Cal){.id = id};
-    snprintf(app->calibrate_header, sizeof(app->calibrate_header), "CO2 %08lX", (unsigned long)id);
-    Submenu* menu = app->calibrate_menu;
-    submenu_reset(menu);
-    submenu_set_header(menu, app->calibrate_header);
-    submenu_add_item(menu, "Fresh air (420 ppm)", CalibrateMenuFresh, calibrate_menu_result, app);
-    submenu_add_item(menu, "Enter ppm value", CalibrateMenuNumber, calibrate_menu_result, app);
-    for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
-        if(app->co2_cal[i].id != id) continue;
-        submenu_add_item(menu, "Delete", CalibrateMenuDelete, calibrate_menu_result, app);
-    }
+    app->calibrate_option = CalibrateFresh;
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrateMenu);
+}
+
+void draw_calibrate(Canvas* canvas, void* context) {
+    App* app = app_from_model(context);
+    canvas_clear(canvas);
+    canvas_set_color(canvas, ColorBlack);
+    canvas_set_font(canvas, FontPrimary);
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    uint32_t id = app->co2_new.id;
+    uint8_t selected = app->calibrate_option;
+    const NetatmoCo2Cal* found = calibration_find(app, id);
+    NetatmoCo2Cal cal = {0};
+    if(found) cal = *found;
+    furi_mutex_release(app->mutex);
+
+    char line[40];
+    snprintf(line, sizeof(line), "CO2 %08lX", (unsigned long)id);
+    canvas_draw_str(canvas, 2, 10, line);
+    canvas_draw_line(canvas, 0, 12, 127, 12);
+    canvas_set_font(canvas, FontSecondary);
+    if(found) {
+        char date[16];
+        format_date(cal.date, date, sizeof(date));
+        snprintf(line, sizeof(line), "Calibrated: %s", date);
+        canvas_draw_str(canvas, 2, 22, line);
+        snprintf(line, sizeof(line), "%u ppm at raw %lu", cal.ppm, (unsigned long)cal.raw);
+        canvas_draw_str(canvas, 2, 31, line);
+    } else {
+        canvas_draw_str(canvas, 2, 26, "Not calibrated yet");
+    }
+    for(uint8_t i = 0; i < (found ? 3 : 2); ++i) {
+        uint8_t y = 42 + i * 10;
+        if(i == selected) {
+            canvas_draw_rbox(canvas, 0, y - 8, 128, 10, 2);
+            canvas_set_color(canvas, ColorWhite);
+        }
+        canvas_draw_str(canvas, 6, y, calibrate_options[i]);
+        canvas_set_color(canvas, ColorBlack);
+    }
+}
+
+bool calibrate_input_callback(InputEvent* event, void* context) {
+    App* app = context;
+    if(event->key == InputKeyBack) return false; /* to Config */
+    if(event->type != InputTypeShort && event->type != InputTypeRepeat) return false;
+    uint8_t count = calibration_find(app, app->co2_new.id) ? 3 : 2;
+    uint8_t option = app->calibrate_option;
+    if(event->key == InputKeyUp) option = (option + count - 1) % count;
+    if(event->key == InputKeyDown) option = (option + 1) % count;
+    app->calibrate_option = option;
+    refresh_view(app->view_calibrate);
+    if(event->key != InputKeyOk || event->type != InputTypeShort) return true;
+
+    if(!app->scan_auto) scan_stop(app); /* of a question left with Back */
+    app->co2_new = (NetatmoCo2Cal){.id = app->co2_new.id};
+    app->co2_delete = false;
+    if(option == CalibrateFresh) calibrate_ask_fresh(app, app->co2_new.id);
+    if(option == CalibrateNumber) calibrate_ask_number(app);
+    if(option == CalibrateDelete) calibrate_ask_delete(app);
+    return true;
 }
 
 static void calibrate_delete(App* app) {

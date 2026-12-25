@@ -162,8 +162,8 @@ static App* app_alloc(void) {
 
     config_load(app);
     app->config_list = config_list_alloc(app);
-    app->calibrate_menu = submenu_alloc();
-    view_set_previous_callback(submenu_get_view(app->calibrate_menu), dialog_back);
+    app->view_calibrate = create_view(app, draw_calibrate, calibrate_input_callback);
+    view_set_previous_callback(app->view_calibrate, dialog_back);
     app->calibrate_number = number_input_alloc();
     view_set_previous_callback(number_input_get_view(app->calibrate_number), calibrate_back);
     app->calibrate_dialog = dialog_alloc(app, calibrate_result);
@@ -184,8 +184,7 @@ static App* app_alloc(void) {
         app->dispatcher, ViewIdConfig, variable_item_list_get_view(app->config_list));
     view_dispatcher_add_view(
         app->dispatcher, ViewIdCalibrate, dialog_ex_get_view(app->calibrate_dialog));
-    view_dispatcher_add_view(
-        app->dispatcher, ViewIdCalibrateMenu, submenu_get_view(app->calibrate_menu));
+    view_dispatcher_add_view(app->dispatcher, ViewIdCalibrateMenu, app->view_calibrate);
     view_dispatcher_add_view(
         app->dispatcher, ViewIdCalibrateNumber, number_input_get_view(app->calibrate_number));
     view_dispatcher_add_view(app->dispatcher, ViewIdPrune, dialog_ex_get_view(app->prune_dialog));
@@ -235,7 +234,7 @@ static void app_free(App* app) {
     view_free(app->view_report);
     view_free(app->view_trend);
     variable_item_list_free(app->config_list);
-    submenu_free(app->calibrate_menu);
+    view_free(app->view_calibrate);
     number_input_free(app->calibrate_number);
     dialog_ex_free(app->calibrate_dialog);
     dialog_ex_free(app->prune_dialog);

@@ -88,7 +88,8 @@ highest and lowest one, and the CO2 calibration.
 ### CO2 calibration
 
 Modules send CO2 as a raw number, so each one needs a reference point. In Config, choose
-the module (last six digits of its ID) under *CO2 calib.* and press OK:
+the module (last six digits of its ID) under *CO2 calib.* and press OK. The screen shows
+its current calibration, if there is one, and these options:
 
 - **Enter ppm value** (more accurate): type the current value from the Netatmo app. That
   value can be up to 10 minutes old, so the app compares it with the average of the
@@ -97,7 +98,7 @@ the module (last six digits of its ID) under *CO2 calib.* and press OK:
   the room well for at least 15 minutes before, while the app is open. The app refuses if
   that level is above 500 ppm by the current calibration. A new module has nothing to
   compare with: if its room was not aired, all its values will be much too low.
-- **Delete**: removes the calibration, for example a wrong one.
+- **Delete calibration**: removes it, for example if it is wrong.
 
 After 7 days the app repeats the calibration with fresh air by itself if the room was
 aired, and otherwise keeps the old one.

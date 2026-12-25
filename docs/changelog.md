@@ -7,6 +7,7 @@ Unreleased:
 - Saves a row for each base station every 10 minutes, with its signal and its modules.
 - The history report starts with an overview and shows when the highest and lowest values and the strongest signal were received.
 - CO2 calibration: the current ppm value from the Netatmo app can be entered.
+- CO2 calibration: shows the current calibration of a module above the options.
 - The setting "Delete after" is now called "Purge after".
 
 v1.0:

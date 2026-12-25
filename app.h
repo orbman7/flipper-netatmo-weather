@@ -10,7 +10,6 @@
 #include <gui/view_dispatcher.h>
 #include <gui/modules/dialog_ex.h>
 #include <gui/modules/number_input.h>
-#include <gui/modules/submenu.h>
 #include <gui/modules/variable_item_list.h>
 #include <gui/modules/widget.h>
 #include <notification/notification.h>
@@ -133,7 +132,7 @@ typedef struct {
     VariableItemList* config_list;
     VariableItem* config_module; /* CO2 calibration: which module */
     VariableItem* config_prune;
-    Submenu* calibrate_menu;
+    View* view_calibrate; /* options for one module */
     NumberInput* calibrate_number;
     DialogEx* calibrate_dialog;
     DialogEx* prune_dialog;
@@ -178,6 +177,7 @@ typedef struct {
     NetatmoCo2Cal co2_new; /* waits for confirmation; raw 0 = nothing to set */
     bool co2_delete; /* the question is about deleting co2_new.id instead */
     NetatmoCo2Match co2_match; /* for the ppm value being entered */
+    uint8_t calibrate_option;
     char calibrate_header[16];
     char calibrate_text[96];
     uint8_t prune; /* index in prune_days[] */
@@ -288,6 +288,8 @@ bool previous_list_reading(App* app);
 
 void scan_stop(App* app);
 void calibrate_open(App* app, uint32_t id);
+void draw_calibrate(Canvas* canvas, void* context);
+bool calibrate_input_callback(InputEvent* event, void* context);
 void calibrate_auto(App* app, uint32_t id);
 void scan_finish(App* app);
 void calibrate_result(DialogExResult result, void* context);

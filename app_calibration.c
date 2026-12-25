@@ -359,15 +359,7 @@ void draw_calibrate(Canvas* canvas, void* context) {
     } else {
         canvas_draw_str(canvas, 2, 26, "Not calibrated yet");
     }
-    for(uint8_t i = 0; i < (found ? 3 : 2); ++i) {
-        uint8_t y = 42 + i * 10;
-        if(i == selected) {
-            canvas_draw_rbox(canvas, 0, y - 8, 128, 10, 2);
-            canvas_set_color(canvas, ColorWhite);
-        }
-        canvas_draw_str(canvas, 6, y, calibrate_options[i]);
-        canvas_set_color(canvas, ColorBlack);
-    }
+    draw_options(canvas, calibrate_options, found ? 3 : 2, selected);
 }
 
 bool calibrate_input_callback(InputEvent* event, void* context) {

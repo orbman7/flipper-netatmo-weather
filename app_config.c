@@ -202,6 +202,7 @@ static void config_module_changed(VariableItem* item) {
 
 static void config_enter(void* context, uint32_t index) {
     App* app = context;
+    if(index == ConfigItemBlocked) config_ask_unblock(app);
     if(index == ConfigItemPrune) prune_ask(app);
     if(index == ConfigItemHistory) report_open(app);
     if(index == ConfigItemDelete) history_ask(app);
@@ -230,6 +231,7 @@ void config_open(App* app, uint32_t id) {
         app->indoor_ids[app->indoor_count++] = app->sensors[i].data.id;
     }
     for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
+        if(is_blocked(app, app->co2_cal[i].id)) continue;
         uint8_t j = 0;
         while(j < app->indoor_count && app->indoor_ids[j] != app->co2_cal[i].id)
             j++;
@@ -242,6 +244,7 @@ void config_open(App* app, uint32_t id) {
     variable_item_set_values_count(app->config_module, app->indoor_count ? app->indoor_count : 1);
     variable_item_set_current_value_index(app->config_module, current);
     config_show_module(app);
+    config_show_blocked(app, true);
     prune_reset(app);
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
 }
@@ -271,6 +274,7 @@ VariableItemList* config_list_alloc(App* app) {
     item = variable_item_list_add(list, "CO2 beep", 2, config_beep_changed, app);
     variable_item_set_current_value_index(item, app->co2_beep ? 1 : 0);
     variable_item_set_current_value_text(item, app->co2_beep ? "On" : "Off");
+    app->config_blocked = variable_item_list_add(list, "Blocked", 1, config_blocked_changed, app);
     app->config_prune =
         variable_item_list_add(list, "Purge after", PRUNE_COUNT, prune_changed, app);
     prune_reset(app);

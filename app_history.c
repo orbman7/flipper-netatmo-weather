@@ -6,7 +6,7 @@
 static void report_line(const char* line, void* context) {
     App* app = context;
     NetatmoRecord record;
-    if(!netatmo_record_parse(line, &record)) return;
+    if(!netatmo_record_parse(line, &record) || is_blocked(app, record.id)) return;
     netatmo_record_calibrate(&record, app->history_cal, app->history_cal_count);
     netatmo_report_add(app->report, &record);
 }
@@ -189,12 +189,12 @@ static void draw_report_overview(Canvas* canvas, const App* app) {
     canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, line);
     canvas_draw_line(canvas, 0, 13, 127, 13);
 
-    canvas_draw_str(canvas, 2, 24, "From");
+    canvas_draw_str(canvas, 2, 22, "From");
     netatmo_time_pretty(all->first, true, time, sizeof(time));
-    canvas_draw_str(canvas, 30, 24, time);
-    canvas_draw_str(canvas, 2, 34, "To");
+    canvas_draw_str(canvas, 30, 22, time);
+    canvas_draw_str(canvas, 2, 31, "To");
     netatmo_time_pretty(all->last, true, time, sizeof(time));
-    canvas_draw_str(canvas, 30, 34, time);
+    canvas_draw_str(canvas, 30, 31, time);
     int length =
         snprintf(line, sizeof(line), "%u module%s", all->modules, all->modules == 1 ? "" : "s");
     if(all->bases) {
@@ -208,9 +208,15 @@ static void draw_report_overview(Canvas* canvas, const App* app) {
     if(all->unknown) {
         snprintf(line + length, sizeof(line) - length, ", %u other", all->unknown);
     }
-    canvas_draw_str(canvas, 2, 47, line);
+    canvas_draw_str(canvas, 2, 42, line);
+    uint8_t blocked = 0;
+    for(uint8_t i = 0; i < BLOCK_MAX; ++i) {
+        if(app->blocked[i]) blocked++;
+    }
+    snprintf(line, sizeof(line), "Blocked devices: %u", blocked);
+    canvas_draw_str(canvas, 2, 51, line);
     snprintf(line, sizeof(line), "%lu records", (unsigned long)all->records);
-    canvas_draw_str(canvas, 2, 57, line);
+    canvas_draw_str(canvas, 2, 60, line);
     /* More below */
     for(uint8_t i = 0; i < 4; ++i)
         canvas_draw_line(canvas, 120 - i, 60 - i, 120 + i, 60 - i);

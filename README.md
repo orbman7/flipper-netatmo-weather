@@ -34,7 +34,7 @@ can take a few minutes; until then a module shows `waiting`.
 | OK / Back | Open details / go back; in the list, Back asks before closing the app |
 | Right / Left (details) | Open [trends](#trends-and-history) / [CO2 calibration](#co2-calibration) of an indoor module |
 | OK (trends) | Switch between 1, 3, 6, 12 and 24 hours |
-| Hold OK (list / details) | Clear the list / remove this device, after a question |
+| Hold OK (list / details) | Clear the list / remove or [block](#block-a-device) this device, after a question |
 
 Signs in the list:
 
@@ -56,6 +56,16 @@ the Flipper receives each device: the longer the bar, the closer it probably is.
 marks the strongest signal. Walk slowly: a new position can take half a minute to show.
 Walls weaken the signal, too.
 
+### Block a device
+
+Hold OK on the detail page and choose *Block permanently*, for example for a neighbour's
+module. The app then drops its frames undecoded: the device is no longer shown, not even
+in the history report, and not saved. Its earlier readings stay in the CSV files. Blocking
+a base station does not block its modules.
+
+To unblock it, choose it under *Blocked* in Config and press OK. The list is kept in
+`/ext/apps_data/netatmo_weather/blocked.txt`, one ID per line, up to 32.
+
 ### Config
 
 - **Temperature**: °C or °F. CSV files always use °C.
@@ -64,12 +74,13 @@ Walls weaken the signal, too.
 - **CO2 calib.**: see [CO2 calibration](#co2-calibration).
 - **CO2 alert ppm**: CO2 values from this level on (default 1600) are highlighted.
 - **CO2 beep**: beeps for each received value at or above that level.
+- **Blocked**: [blocked devices](#block-a-device); OK unblocks the shown one.
 - **History report**: see [Trends and history](#trends-and-history).
 - **Purge after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or
   180 days for good, now and at each start. Off by default; press OK to confirm a
   new value.
 - **Delete history**: deletes all CSV files and CO2 calibrations at once, after a
-  confirmation. The settings are kept.
+  confirmation. The settings and blocked devices are kept.
 - **About**: version and the address of this repository.
 
 ### Saved readings
@@ -86,7 +97,7 @@ number is the latest value, the small ones are the lowest and highest. A dotted
 line bridges a time without data.
 
 The **history report** (in Config) starts with an overview: the time it covers and the
-number of modules. Down goes to the modules, Right/Left to the pages of a module: its
+number of modules and blocked devices. Down goes to the modules, Right/Left to the pages of a module: its
 first and last record and strongest signal, each kind of value with the times of the
 highest and lowest one, and the CO2 calibration.
 

@@ -13,6 +13,6 @@ Controls:
 - Up/Down: select a device. Right/Left: next or previous reading.
 - Left on the first reading: Config, with °C or °F, frequency (US is experimental), CO2 calibration and alert, history report, and deleting old data.
 - OK: details. Right on the details: trends, where OK changes the time.
-- Hold OK: clear the list, or remove the device on the details.
+- Hold OK: clear the list, or remove or block the device on the details.
 
 The base station's own readings are sent over Wi-Fi and cannot be received.

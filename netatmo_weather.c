@@ -50,43 +50,6 @@ static DialogEx* quit_dialog_alloc(App* app) {
     return dialog;
 }
 
-static uint32_t clear_back_to_detail(void* context) {
-    UNUSED(context);
-    return ViewIdDetail;
-}
-
-static void clear_result(DialogExResult result, void* context) {
-    App* app = context;
-    if(result == DialogExResultCenter) return;
-    bool clear = result == DialogExResultRight;
-    if(clear && app->clear_one) remove_selected_sensor(app);
-    if(clear && !app->clear_one) clear_sensors(app);
-    bool to_detail = app->clear_one && !clear;
-    refresh_view(to_detail ? app->view_detail : app->view_main);
-    view_dispatcher_switch_to_view(app->dispatcher, to_detail ? ViewIdDetail : ViewIdMain);
-}
-
-/* Asks before clearing the list or removing the selected device: holding OK a
- * little too long is easy. */
-void clear_ask(App* app, bool one) {
-    DialogEx* dialog = app->clear_dialog;
-    app->clear_one = one;
-    dialog_ex_set_header(
-        dialog, one ? "Remove this device?" : "Clear the list?", 64, 4, AlignCenter, AlignTop);
-    dialog_ex_set_text(
-        dialog,
-        one ? "It returns with its next\nsignals. Saved data stays." :
-              "It fills again with the next\nsignals. Saved data stays.",
-        64,
-        33,
-        AlignCenter,
-        AlignCenter);
-    dialog_ex_set_left_button_text(dialog, "Cancel");
-    dialog_ex_set_right_button_text(dialog, one ? "Remove" : "Clear");
-    view_set_previous_callback(dialog_ex_get_view(dialog), one ? clear_back_to_detail : quit_back);
-    view_dispatcher_switch_to_view(app->dispatcher, ViewIdClear);
-}
-
 /* FAP_VERSION comes from application.fam. */
 static Widget* about_alloc(void) {
     static const char* const lines[] = {
@@ -121,6 +84,8 @@ static bool custom_event_callback(void* context, uint32_t event) {
 
     RxFrame frame;
     while(furi_message_queue_get(app->rx_queue, &frame, 0) == FuriStatusOk) {
+        /* It may have been waiting here while its device was blocked. */
+        if(is_blocked(app, frame.reading.id)) continue;
         correct_kind(app, &frame.reading);
         if(apply_frame(app, &frame)) {
             notification_message(app->notifications, &sequence_blink_green_100);
@@ -206,7 +171,8 @@ static App* app_alloc(void) {
     view_set_previous_callback(dialog_ex_get_view(app->calibrate_dialog), calibrate_back);
     app->prune_dialog = dialog_alloc(app, prune_result);
     app->quit_dialog = quit_dialog_alloc(app);
-    app->clear_dialog = dialog_alloc(app, clear_result);
+    app->ask_dialog = dialog_alloc(app, ask_result);
+    app->view_device = create_view(app, draw_device, device_input_callback);
     app->about = about_alloc();
 
     app->dispatcher = view_dispatcher_alloc();
@@ -227,7 +193,8 @@ static App* app_alloc(void) {
         app->dispatcher, ViewIdCalibrateNumber, number_input_get_view(app->calibrate_number));
     view_dispatcher_add_view(app->dispatcher, ViewIdPrune, dialog_ex_get_view(app->prune_dialog));
     view_dispatcher_add_view(app->dispatcher, ViewIdQuit, dialog_ex_get_view(app->quit_dialog));
-    view_dispatcher_add_view(app->dispatcher, ViewIdClear, dialog_ex_get_view(app->clear_dialog));
+    view_dispatcher_add_view(app->dispatcher, ViewIdClear, dialog_ex_get_view(app->ask_dialog));
+    view_dispatcher_add_view(app->dispatcher, ViewIdDevice, app->view_device);
     view_dispatcher_add_view(app->dispatcher, ViewIdAbout, widget_get_view(app->about));
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
@@ -235,6 +202,9 @@ static App* app_alloc(void) {
      * tens of milliseconds and nothing repaints until the 500 ms timer tick,
      * so switching first paints "radio error" for about half a second. */
     co2_cal_load(app);
+    blocklist_load(app);
+    app->stream.blocked = app->blocked;
+    app->stream.blocked_max = BLOCK_MAX;
     app->prune_pending = true;
     csv_start(app);
     radio_start(app);
@@ -266,6 +236,7 @@ static void app_free(App* app) {
     view_dispatcher_remove_view(app->dispatcher, ViewIdPrune);
     view_dispatcher_remove_view(app->dispatcher, ViewIdQuit);
     view_dispatcher_remove_view(app->dispatcher, ViewIdClear);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdDevice);
     view_dispatcher_remove_view(app->dispatcher, ViewIdAbout);
     view_dispatcher_remove_view(app->dispatcher, ViewIdReport);
     view_dispatcher_remove_view(app->dispatcher, ViewIdTrend);
@@ -279,7 +250,8 @@ static void app_free(App* app) {
     dialog_ex_free(app->calibrate_dialog);
     dialog_ex_free(app->prune_dialog);
     dialog_ex_free(app->quit_dialog);
-    dialog_ex_free(app->clear_dialog);
+    dialog_ex_free(app->ask_dialog);
+    view_free(app->view_device);
     widget_free(app->about);
     view_dispatcher_free(app->dispatcher);
 

@@ -311,6 +311,19 @@ static void draw_sensor_row(
     }
 }
 
+/* Up to three lines at the bottom to choose from */
+void draw_options(Canvas* canvas, const char* const* options, uint8_t count, uint8_t selected) {
+    for(uint8_t i = 0; i < count; ++i) {
+        uint8_t y = 42 + i * 10;
+        if(i == selected) {
+            canvas_draw_rbox(canvas, 0, y - 8, 128, 10, 2);
+            canvas_set_color(canvas, ColorWhite);
+        }
+        canvas_draw_str(canvas, 6, y, options[i]);
+        canvas_set_color(canvas, ColorBlack);
+    }
+}
+
 void draw_main(Canvas* canvas, void* context) {
     App* app = app_from_model(context);
     uint8_t count;
@@ -748,7 +761,7 @@ bool main_input_callback(InputEvent* event, void* context) {
         furi_mutex_acquire(app->mutex, FuriWaitForever);
         bool has_sensors = app->sensor_count > 0;
         furi_mutex_release(app->mutex);
-        if(has_sensors) clear_ask(app, false);
+        if(has_sensors) ask_open(app, AskClearList);
         return true;
     }
 
@@ -799,7 +812,7 @@ bool detail_input_callback(InputEvent* event, void* context) {
             break;
         }
     } else if(event->type == InputTypeLong && event->key == InputKeyOk) {
-        clear_ask(app, true);
+        device_open(app);
         return true;
     }
 

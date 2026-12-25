@@ -13,6 +13,7 @@ Unreleased:
 - The signal list is now called "Find a module" and has a bar for each device.
 - A small clock instead of "!" marks readings that are more than 10 minutes old.
 - Holding OK asks before it clears the list or removes a device.
+- Devices can be blocked: hold OK on the detail page. Config unblocks them, and the history report shows their number.
 - The setting "Delete after" is now called "Purge after".
 
 v1.0:

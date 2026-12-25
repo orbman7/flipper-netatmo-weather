@@ -490,6 +490,38 @@ int main(void) {
             assert(list[i] == &station[first ? i : (i + 4) % 7]);
     }
 
+    /* Blocked devices */
+    {
+        volatile uint32_t blocked[4];
+        assert(
+            netatmo_blocklist_parse(
+                "015A9102\r\n# note\n015a9103 garden\n015A91\n015A91044\n00000000\n015A9102\n005A907E",
+                blocked,
+                4) == 3);
+        assert(blocked[0] == 0x015A9102 && blocked[1] == 0x015A9103);
+        assert(blocked[2] == 0x005A907E && blocked[3] == 0);
+        assert(!netatmo_is_blocked(blocked, 4, 0) && !netatmo_is_blocked(blocked, 4, 1));
+        assert(netatmo_blocklist_parse("015A9102\n015A9103\n", blocked, 1) == 1);
+        assert(netatmo_blocklist_parse("", blocked, 4) == 0 && blocked[0] == 0);
+
+        Bits b = {0};
+        put_frame(&b, 0x1234, base, sizeof(base));
+        put_frame(&b, 0x1234, wind, sizeof(wind));
+        for(int round = 0; round < 3; ++round) {
+            /* none, the base station, the wind gauge */
+            blocked[2] = round == 1 ? 0x005A907E : round == 2 ? 0x015A9103 : 0;
+            NetatmoStream s;
+            netatmo_stream_reset(&s);
+            s.blocked = blocked;
+            s.blocked_max = 4;
+            netatmo_stream_restart(&s);
+            Sink sink = {0};
+            netatmo_stream_feed(&s, b.data, b.bits / 8 + 1, on_frame, &sink);
+            assert(sink.count == (round ? 1 : 2));
+            assert(sink.last.kind == (round == 2 ? NetatmoKindBase : NetatmoKindWind));
+        }
+    }
+
     /* 10 minutes of noise at 100 kbit/s. */
     Sink ghosts = {0};
     NetatmoStream stream;

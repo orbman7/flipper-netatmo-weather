@@ -261,11 +261,13 @@ void clear_sensors(App* app) {
     furi_mutex_release(app->mutex);
 }
 
-void remove_selected_sensor(App* app) {
+void remove_device(App* app, uint32_t id) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    if(app->sensor_count > 0 && app->selected < app->sensor_count) {
-        remove_sensor_at(app, app->selected);
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        if(app->sensors[i].data.id != id) continue;
+        remove_sensor_at(app, i);
         app->picked = app->selected > 0;
+        break;
     }
     furi_mutex_release(app->mutex);
 }

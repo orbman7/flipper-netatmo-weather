@@ -417,9 +417,8 @@ void netatmo_stream_reset(NetatmoStream* stream) {
 }
 
 void netatmo_stream_restart(NetatmoStream* stream) {
-    uint16_t sync = stream->learned_sync;
-    netatmo_stream_reset(stream);
-    stream->learned_sync = sync;
+    stream->history = 0;
+    stream->active = 0;
 }
 
 static bool length_is_known(uint8_t len) {
@@ -506,6 +505,41 @@ static void open_slot(NetatmoStream* stream) {
     slot->acc = 0;
 }
 
+bool netatmo_is_blocked(const volatile uint32_t* blocked, uint8_t max, uint32_t id) {
+    if(!id) return false;
+    for(uint8_t i = 0; i < max; ++i) {
+        if(blocked[i] == id) return true;
+    }
+    return false;
+}
+
+uint8_t netatmo_blocklist_parse(const char* text, volatile uint32_t* blocked, uint8_t max) {
+    uint8_t count = 0;
+    for(uint8_t i = 0; i < max; ++i)
+        blocked[i] = 0;
+    while(*text && count < max) {
+        uint32_t id = 0;
+        uint8_t digits = 0;
+        for(; digits < 8; ++digits) {
+            char c = text[digits];
+            if(c >= '0' && c <= '9') {
+                id = id << 4 | (uint32_t)(c - '0');
+            } else if(c >= 'A' && c <= 'F') {
+                id = id << 4 | (uint32_t)(c - 'A' + 10);
+            } else if(c >= 'a' && c <= 'f') {
+                id = id << 4 | (uint32_t)(c - 'a' + 10);
+            } else {
+                break;
+            }
+        }
+        bool whole = digits == 8 && (!text[8] || strchr(" \t\r\n", text[8]));
+        if(whole && id && !netatmo_is_blocked(blocked, max, id)) blocked[count++] = id;
+        text += strcspn(text, "\n");
+        if(*text) text++;
+    }
+    return count;
+}
+
 void netatmo_stream_feed(
     NetatmoStream* stream,
     const uint8_t* data,
@@ -526,12 +560,17 @@ void netatmo_stream_feed(
                 slot->data[slot->count++] = slot->acc;
                 if(slot->count < slot->size) continue;
                 stream->active &= (uint16_t) ~(1u << i);
+                const uint8_t* b = slot->data;
+                uint32_t id = (uint32_t)b[1] << 24 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 8 |
+                              b[4];
+                if(netatmo_is_blocked(stream->blocked, stream->blocked_max, id)) continue;
                 NetatmoReading reading;
                 bool valid = netatmo_decode_frame(slot->data, slot->size, &reading);
                 if(!valid && stream->learned_sync && slot->sync == stream->learned_sync &&
                    (slot->data[0] == NETATMO_LEN_TEMP_HUM || slot->data[0] == NETATMO_LEN_CO2 ||
                     slot->data[0] == NETATMO_LEN_CO2_EXT)) {
-                    valid = repair_lost_zero(slot->data, slot->size, &reading);
+                    valid = repair_lost_zero(slot->data, slot->size, &reading) &&
+                            !netatmo_is_blocked(stream->blocked, stream->blocked_max, reading.id);
                 }
                 if(valid) {
                     reading.sync = slot->sync;

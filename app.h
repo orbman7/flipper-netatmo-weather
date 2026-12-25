@@ -32,6 +32,8 @@
 #define CO2_STEADY_PPM  100 /* more change within 10 minutes makes a match doubtful */
 #define SECONDS_PER_DAY (24 * 60 * 60)
 #define CO2_CAL_PATH    APP_DATA_PATH("co2.txt")
+#define BLOCK_MAX       32
+#define BLOCK_PATH      APP_DATA_PATH("blocked.txt")
 
 /* Readings that could not be saved yet, e.g. while the file is copied over USB */
 #define CSV_WAITING_MAX 32
@@ -70,8 +72,16 @@ typedef enum {
     ViewIdTrend,
     ViewIdQuit,
     ViewIdClear,
+    ViewIdDevice,
     ViewIdAbout,
 } ViewId;
+
+/* The questions of ask_open() */
+typedef enum {
+    AskClearList,
+    AskBlock,
+    AskUnblock,
+} Ask;
 
 typedef enum {
     ConfigItemTemp,
@@ -79,6 +89,7 @@ typedef enum {
     ConfigItemCalibrate,
     ConfigItemAlert,
     ConfigItemBeep,
+    ConfigItemBlocked,
     ConfigItemPrune,
     ConfigItemHistory,
     ConfigItemDelete,
@@ -138,8 +149,13 @@ typedef struct {
     DialogEx* calibrate_dialog;
     DialogEx* prune_dialog;
     DialogEx* quit_dialog;
-    DialogEx* clear_dialog;
-    bool clear_one; /* only the selected device, not the whole list */
+    DialogEx* ask_dialog;
+    Ask ask;
+    char ask_header[24];
+    View* view_device; /* remove or block one device */
+    uint32_t device_id; /* which one; also for unblocking */
+    uint8_t device_option;
+    VariableItem* config_blocked;
     Widget* about;
     NotificationApp* notifications;
 
@@ -172,6 +188,10 @@ typedef struct {
     uint32_t frames_total;
     uint32_t unconfirmed[SENSOR_MAX]; /* IDs received once, not listed yet */
     uint8_t unconfirmed_next; /* entry to overwrite next */
+
+    /* Changed by the GUI thread only, one entry at a time, and read by all others
+     * without a lock; 0 = unused. */
+    volatile uint32_t blocked[BLOCK_MAX];
 
     NetatmoCo2Cal co2_cal[CO2_CAL_MAX];
     uint8_t co2_cal_count;
@@ -251,6 +271,8 @@ int32_t date_to_days(uint32_t date);
 bool is_older(uint32_t date, uint8_t days);
 bool co2_cal_save(App* app);
 void co2_cal_load(App* app);
+bool blocklist_save(const App* app);
+void blocklist_load(App* app);
 void csv_path(const DateTime* day, char* out, size_t size);
 void csv_feed(
     App* app,
@@ -280,7 +302,7 @@ bool apply_frame(App* app, const RxFrame* frame);
 void co2_alarm(App* app, uint32_t id);
 void correct_kind(const App* app, NetatmoReading* reading);
 void clear_sensors(App* app);
-void remove_selected_sensor(App* app);
+void remove_device(App* app, uint32_t id);
 void arrange_sensors(App* app);
 bool base_row_due(App* app, uint32_t id);
 void select_previous(App* app);
@@ -299,6 +321,18 @@ const NetatmoCo2Cal* calibration_find(const App* app, uint32_t id);
 void scan_finish(App* app);
 void calibrate_result(DialogExResult result, void* context);
 
+/* --- app_block.c --- */
+
+bool is_blocked(const App* app, uint32_t id);
+void ask_open(App* app, Ask ask);
+void ask_result(DialogExResult result, void* context);
+void device_open(App* app);
+void draw_device(Canvas* canvas, void* context);
+bool device_input_callback(InputEvent* event, void* context);
+void config_blocked_changed(VariableItem* item);
+void config_show_blocked(App* app, bool reset);
+void config_ask_unblock(App* app);
+
 /* --- app_config.c --- */
 
 void prune_at_start(App* app);
@@ -309,7 +343,7 @@ VariableItemList* config_list_alloc(App* app);
 /* --- app_screens.c --- */
 
 App* app_from_model(void* context);
-void clear_ask(App* app, bool one);
+void draw_options(Canvas* canvas, const char* const* options, uint8_t count, uint8_t selected);
 void refresh_view(View* view);
 void draw_main(Canvas* canvas, void* context);
 /* Tom Thumb 4x6 for compact labels */

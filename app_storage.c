@@ -20,7 +20,7 @@
 /* Settings and calibrations: a power loss while saving must not destroy them.  The
  * text is first written to a second file with an end mark, then to the real one, and
  * the second file is removed.  (Renaming is no help: some firmwares copy.) */
-#define SMALL_FILE_MAX 512 /* 8 calibrations need 400 */
+#define SMALL_FILE_MAX 512 /* 8 calibrations need 400, 32 blocked devices 288 */
 #define SMALL_FILE_END "#end\n"
 
 static bool small_file_write(Storage* storage, const char* path, const char* text, size_t size) {
@@ -189,19 +189,42 @@ bool co2_cal_save(App* app) {
     return ok;
 }
 
-void co2_cal_load(App* app) {
-    small_file_recover(CO2_CAL_PATH);
+/* Empty if there is none.  Free it after use. */
+static char* small_file_load(const char* path) {
+    small_file_recover(path);
     char* text = malloc(SMALL_FILE_MAX);
     Storage* storage = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(storage);
     size_t size = 0;
-    if(storage_file_open(file, CO2_CAL_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
+    if(storage_file_open(file, path, FSAM_READ, FSOM_OPEN_EXISTING)) {
         size = storage_file_read(file, text, SMALL_FILE_MAX - 1);
     }
     storage_file_close(file);
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
     text[size] = '\0';
+    return text;
+}
+
+bool blocklist_save(const App* app) {
+    char text[BLOCK_MAX * 9 + 1];
+    size_t size = 0;
+    for(uint8_t i = 0; i < BLOCK_MAX; ++i) {
+        if(!app->blocked[i]) continue;
+        size +=
+            snprintf(text + size, sizeof(text) - size, "%08lX\n", (unsigned long)app->blocked[i]);
+    }
+    return small_file_save(BLOCK_PATH, text, size);
+}
+
+void blocklist_load(App* app) {
+    char* text = small_file_load(BLOCK_PATH);
+    netatmo_blocklist_parse(text, app->blocked, BLOCK_MAX);
+    free(text);
+}
+
+void co2_cal_load(App* app) {
+    char* text = small_file_load(CO2_CAL_PATH);
 
     app->co2_cal_count = netatmo_co2_cal_parse(text, app->co2_cal, CO2_CAL_MAX);
     free(text);

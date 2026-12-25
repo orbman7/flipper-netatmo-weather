@@ -210,12 +210,22 @@ typedef struct {
     uint16_t learned_sync; /* from the last valid frame, 0 = none yet */
     uint16_t active; /* bit mask of slots in use */
     NetatmoSlot slots[NETATMO_SLOTS];
+    /* Frames of these IDs are dropped before they are decoded.  Another thread may
+     * change an entry at any time; 0 = unused.  Set after netatmo_stream_reset(). */
+    const volatile uint32_t* blocked;
+    uint8_t blocked_max;
 } NetatmoStream;
+
+bool netatmo_is_blocked(const volatile uint32_t* blocked, uint8_t max, uint32_t id);
+/* Parse a blocklist, one ID of eight hex digits per line; anything after it is
+ * ignored, as are other lines.  Unused entries become 0.  Returns the number of IDs. */
+uint8_t netatmo_blocklist_parse(const char* text, volatile uint32_t* blocked, uint8_t max);
 
 typedef void (*NetatmoFrameCallback)(const NetatmoReading* reading, void* context);
 
 void netatmo_stream_reset(NetatmoStream* stream);
-/* After a gap in the data: drops incomplete frames, keeps the learned sync word. */
+/* After a gap in the data: drops incomplete frames, keeps the learned sync word
+ * and the blocklist. */
 void netatmo_stream_restart(NetatmoStream* stream);
 
 /* Feed demodulated bytes at any bit alignment (MSB first). */

@@ -4,7 +4,7 @@ App(
     apptype=FlipperAppType.EXTERNAL,
     entry_point="netatmo_weather_app",
     stack_size=6 * 1024,
-    fap_version="1.0",
+    fap_version="1.1",
     fap_category="Sub-GHz",
     fap_description="Receive Netatmo weather station modules (868.95 MHz)",
     fap_author="tulpe, orbman7",

@@ -1,4 +1,4 @@
-Unreleased:
+v1.1:
 
 - Shows the battery level and the link to the base station as icons, together on one screen.
 - An arrow marks the module or base station with the strongest signal at the Flipper.

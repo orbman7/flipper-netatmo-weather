@@ -745,8 +745,11 @@ bool main_input_callback(InputEvent* event, void* context) {
             break;
         }
     } else if(event->type == InputTypeLong && event->key == InputKeyOk) {
-        clear_sensors(app);
-        refresh_view(app->view_main);
+        /* Asks first: holding OK a little too long is easy. */
+        furi_mutex_acquire(app->mutex, FuriWaitForever);
+        bool has_sensors = app->sensor_count > 0;
+        furi_mutex_release(app->mutex);
+        if(has_sensors) view_dispatcher_switch_to_view(app->dispatcher, ViewIdClear);
         return true;
     }
 

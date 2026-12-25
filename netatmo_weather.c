@@ -50,6 +50,30 @@ static DialogEx* quit_dialog_alloc(App* app) {
     return dialog;
 }
 
+static void clear_result(DialogExResult result, void* context) {
+    App* app = context;
+    if(result == DialogExResultCenter) return;
+    if(result == DialogExResultRight) clear_sensors(app);
+    refresh_view(app->view_main);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+}
+
+static DialogEx* clear_dialog_alloc(App* app) {
+    DialogEx* dialog = dialog_alloc(app, clear_result);
+    view_set_previous_callback(dialog_ex_get_view(dialog), quit_back);
+    dialog_ex_set_header(dialog, "Clear the list?", 64, 4, AlignCenter, AlignTop);
+    dialog_ex_set_text(
+        dialog,
+        "It fills again with the next\nsignals. Saved data stays.",
+        64,
+        33,
+        AlignCenter,
+        AlignCenter);
+    dialog_ex_set_left_button_text(dialog, "Cancel");
+    dialog_ex_set_right_button_text(dialog, "Clear");
+    return dialog;
+}
+
 /* FAP_VERSION comes from application.fam. */
 static Widget* about_alloc(void) {
     static const char* const lines[] = {
@@ -169,6 +193,7 @@ static App* app_alloc(void) {
     view_set_previous_callback(dialog_ex_get_view(app->calibrate_dialog), calibrate_back);
     app->prune_dialog = dialog_alloc(app, prune_result);
     app->quit_dialog = quit_dialog_alloc(app);
+    app->clear_dialog = clear_dialog_alloc(app);
     app->about = about_alloc();
 
     app->dispatcher = view_dispatcher_alloc();
@@ -189,6 +214,7 @@ static App* app_alloc(void) {
         app->dispatcher, ViewIdCalibrateNumber, number_input_get_view(app->calibrate_number));
     view_dispatcher_add_view(app->dispatcher, ViewIdPrune, dialog_ex_get_view(app->prune_dialog));
     view_dispatcher_add_view(app->dispatcher, ViewIdQuit, dialog_ex_get_view(app->quit_dialog));
+    view_dispatcher_add_view(app->dispatcher, ViewIdClear, dialog_ex_get_view(app->clear_dialog));
     view_dispatcher_add_view(app->dispatcher, ViewIdAbout, widget_get_view(app->about));
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
 
@@ -226,6 +252,7 @@ static void app_free(App* app) {
     view_dispatcher_remove_view(app->dispatcher, ViewIdCalibrateNumber);
     view_dispatcher_remove_view(app->dispatcher, ViewIdPrune);
     view_dispatcher_remove_view(app->dispatcher, ViewIdQuit);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdClear);
     view_dispatcher_remove_view(app->dispatcher, ViewIdAbout);
     view_dispatcher_remove_view(app->dispatcher, ViewIdReport);
     view_dispatcher_remove_view(app->dispatcher, ViewIdTrend);
@@ -239,6 +266,7 @@ static void app_free(App* app) {
     dialog_ex_free(app->calibrate_dialog);
     dialog_ex_free(app->prune_dialog);
     dialog_ex_free(app->quit_dialog);
+    dialog_ex_free(app->clear_dialog);
     widget_free(app->about);
     view_dispatcher_free(app->dispatcher);
 

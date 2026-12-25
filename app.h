@@ -69,6 +69,7 @@ typedef enum {
     ViewIdReport,
     ViewIdTrend,
     ViewIdQuit,
+    ViewIdClear,
     ViewIdAbout,
 } ViewId;
 
@@ -137,6 +138,7 @@ typedef struct {
     DialogEx* calibrate_dialog;
     DialogEx* prune_dialog;
     DialogEx* quit_dialog;
+    DialogEx* clear_dialog;
     Widget* about;
     NotificationApp* notifications;
 

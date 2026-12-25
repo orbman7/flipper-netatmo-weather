@@ -34,7 +34,8 @@ can take a few minutes; until then a module shows `waiting`.
 | OK / Back | Open details / go back; in the list, Back asks before closing the app |
 | Right / Left (details) | Open [trends](#trends-and-history) / [CO2 calibration](#co2-calibration) of an indoor module |
 | OK (trends) | Switch between 1, 3, 6, 12 and 24 hours |
-| Hold OK (list / details) | Clear the list / remove or [block](#block-a-device) this device, after a question |
+| Hold OK (list) | Clear the list |
+| Hold OK (details) | Remove the device until its next signal, or [block](#block-a-device) it |
 
 Signs in the list:
 
@@ -51,20 +52,16 @@ for 5 minutes move below the active ones. Frames with impossible values are igno
 
 ### Find a module
 
-The last reading in the list helps to locate a module or base station. It shows how well
-the Flipper receives each device: the longer the bar, the closer it probably is. The arrow
-marks the strongest signal. Walk slowly: a new position can take half a minute to show.
-Walls weaken the signal, too.
+The last reading in the list shows how well the Flipper receives each device: the longer
+the bar, the closer it probably is. The arrow marks the strongest signal. Walk slowly, as
+a new position can take half a minute to show.
 
 ### Block a device
 
-Hold OK on the detail page and choose *Block permanently*, for example for a neighbour's
-module. The app then drops its frames undecoded: the device is no longer shown, not even
-in the history report, and not saved. Its earlier readings stay in the CSV files. Blocking
-a base station does not block its modules.
-
-To unblock it, choose it under *Blocked* in Config and press OK. The list is kept in
-`/ext/apps_data/netatmo_weather/blocked.txt`, one ID per line, up to 32.
+A blocked device, for example a neighbour's module, is no longer shown or saved. Its
+earlier readings stay in the CSV files. To unblock it, choose it under *Blocked* in Config
+and press OK. The list of up to 32 IDs is kept in
+`/ext/apps_data/netatmo_weather/blocked.txt`.
 
 ### Config
 
@@ -79,8 +76,8 @@ To unblock it, choose it under *Blocked* in Config and press OK. The list is kep
 - **Purge after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or
   180 days for good, now and at each start. Off by default; press OK to confirm a
   new value.
-- **Delete history**: deletes all CSV files and CO2 calibrations at once, after a
-  confirmation. The settings and blocked devices are kept.
+- **Delete history**: deletes all CSV files and CO2 calibrations at once. The settings and
+  blocked devices are kept.
 - **About**: version and the address of this repository.
 
 ### Saved readings

@@ -113,7 +113,7 @@ static void
         snprintf(out, size, data->fields & (NetatmoFieldBattery | NetatmoFieldLink) ? "" : "--");
         break;
     case ListReadingSignal:
-        snprintf(out, size, "%ddBm", sensor->rssi);
+        snprintf(out, size, "%d", sensor->rssi); /* dBm, see draw_main() */
         break;
     default:
         if(data->kind == NetatmoKindOutdoor || data->kind == NetatmoKindIndoor) {
@@ -187,6 +187,16 @@ static void draw_module_state(Canvas* canvas, const NetatmoReading* data, uint8_
     }
 }
 
+/* The longer, the nearer: from -100 dBm, hardly received, to -40 dBm, in the same room */
+static void draw_signal_bar(Canvas* canvas, uint8_t x, uint8_t text_y, int16_t rssi) {
+    const int width = 28;
+    int length = (rssi + 100) * width / 60;
+    if(length < 1) length = 1;
+    if(length > width) length = width;
+    canvas_draw_frame(canvas, x, text_y - 7, width + 2, 7);
+    canvas_draw_box(canvas, x + 1, text_y - 6, length, 5);
+}
+
 /* At the right edge, pointing left to the value: this device is the nearest. */
 static void draw_nearest(Canvas* canvas, uint8_t text_y) {
     for(uint8_t i = 0; i < 3; ++i) {
@@ -239,6 +249,7 @@ static void draw_sensor_row(
     /* The value ends at the right edge, 6 pixels per character.  A smaller
      * percent sign than the font's leaves 3 more pixels on the left. */
     uint8_t value_x = 56 + pad * 6;
+    if(reading_mode == ListReadingSignal) value_x -= 2; /* room for the arrow */
     size_t length = strlen(value);
     bool percent = length && value[length - 1] == '%';
     if(percent) {
@@ -278,6 +289,9 @@ static void draw_sensor_row(
         age = furi_get_tick() - sensor->last_co2;
     } else if(reading_mode == ListReadingSignal) {
         age = furi_get_tick() - sensor->last_seen;
+    }
+    if(reading_mode == ListReadingSignal && age <= STALE_MS) {
+        draw_signal_bar(canvas, 66, text_y, sensor->rssi);
     }
     if(age > STALE_MS) {
         canvas_draw_str(canvas, 122, text_y, "!");
@@ -333,6 +347,11 @@ void draw_main(Canvas* canvas, void* context) {
         } else {
             snprintf(status, sizeof(status), "%u module%s", modules, modules == 1 ? "" : "s");
         }
+    }
+    bool finding = radio_ok && count && list_reading == ListReadingSignal;
+    if(finding) {
+        title = "Find a module";
+        snprintf(status, sizeof(status), "signal, dBm");
     }
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str(canvas, 2, 9, title);
@@ -396,7 +415,9 @@ void draw_main(Canvas* canvas, void* context) {
         canvas_draw_str(canvas, 2, 61, "Waiting for a sensor...");
     } else {
         char footer[40];
-        if(app->csv_waiting_count && furi_get_tick() - app->csv_waiting[0].tick > CSV_LATE_MS) {
+        if(finding) {
+            snprintf(footer, sizeof(footer), "Longer bar = closer");
+        } else if(app->csv_waiting_count && furi_get_tick() - app->csv_waiting[0].tick > CSV_LATE_MS) {
             snprintf(
                 footer,
                 sizeof(footer),

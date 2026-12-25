@@ -10,6 +10,7 @@ Unreleased:
 - CO2 calibration: shows the current calibration of a module above the options.
 - CO2 calibration: also opens with Left on the detail page of an indoor module.
 - The CO2 list shows "--" instead of "raw --" before the first value.
+- The signal list is now called "Find a module" and has a bar for each device.
 - The setting "Delete after" is now called "Purge after".
 
 v1.0:

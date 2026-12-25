@@ -29,7 +29,7 @@ can take a few minutes; until then a module shows `waiting`.
 | Control | Action |
 | --- | --- |
 | Up/Down | Select a device |
-| Right (list) | Next reading: temperature and humidity, CO2, state of the module, signal at the Flipper |
+| Right (list) | Next reading: temperature and humidity, CO2, state of the module, [find a module](#find-a-module) |
 | Left (list) | Previous reading; from the first one, open [Config](#config) |
 | OK / Back | Open details / go back; in the list, Back asks before closing the app |
 | Right / Left (details) | Open [trends](#trends-and-history) / [CO2 calibration](#co2-calibration) of an indoor module |
@@ -45,11 +45,16 @@ Signs in the list:
   full reading.
 - Battery and wireless symbol: battery level and how well the module probably
   hears its base station, as sent by the module. The levels follow Netatmo's limits.
-- Arrow after a signal in dBm: the module or base station that the Flipper receives best,
-  probably the nearest one. It follows you within about half a minute.
 
 Devices are grouped by station, and several stations can be in range. Devices not heard
 for 5 minutes move below the active ones. Frames with impossible values are ignored.
+
+### Find a module
+
+The last reading in the list helps to locate a module or base station. It shows how well
+the Flipper receives each device: the longer the bar, the closer it probably is. The arrow
+marks the strongest signal. Walk slowly: a new position can take half a minute to show.
+Walls weaken the signal, too.
 
 ### Config
 

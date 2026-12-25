@@ -172,8 +172,16 @@ bool apply_frame(App* app, const RxFrame* frame) {
         sensor->wind_max_kmh = in->wind_kmh;
     }
     /* A short burst lasts about 1 ms and can fall between two RSSI samples, so
-     * a sudden drop is followed slowly. */
-    sensor->rssi = (!is_new && frame->rssi < sensor->rssi - 2) ? sensor->rssi - 2 : frame->rssi;
+     * every third value or so is far too low.  The best of the last ones counts. */
+    if(is_new) {
+        for(uint8_t i = 0; i < RSSI_FRAMES; ++i)
+            sensor->rssi_frames[i] = frame->rssi;
+    }
+    sensor->rssi_frames[sensor->frames % RSSI_FRAMES] = frame->rssi;
+    sensor->rssi = frame->rssi;
+    for(uint8_t i = 0; i < RSSI_FRAMES; ++i) {
+        if(sensor->rssi_frames[i] > sensor->rssi) sensor->rssi = sensor->rssi_frames[i];
+    }
     sensor->last_seen = furi_get_tick();
     if(in->raw[0] >= NETATMO_LEN_TEMP_HUM) sensor->last_long = sensor->last_seen;
     if(in->fields & NetatmoFieldBattery) sensor->last_reading = sensor->last_seen;

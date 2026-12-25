@@ -1,7 +1,8 @@
 Unreleased:
 
 - Shows the battery level and the link to the base station as icons, together on one screen.
-- An arrow marks the module with the strongest signal at the Flipper.
+- An arrow marks the module or base station with the strongest signal at the Flipper.
+- The signal in dBm follows faster when you move away from a device.
 - Devices not heard for 5 minutes move below the active ones.
 - Saves a row for each base station every 10 minutes, with its signal and its modules.
 - The history report starts with an overview and shows when the highest and lowest values and the strongest signal were received.

@@ -51,6 +51,7 @@
 #define HEARD_LONG_MS (2000 - REFRESH_MS / 2)
 #define EVENT_FRAME   1
 #define RSSI_HISTORY  6
+#define RSSI_FRAMES   4 /* about 25 s, a device sends every 6 s */
 
 typedef enum {
     ViewIdMain,
@@ -90,7 +91,8 @@ typedef struct {
     NetatmoReading data; /* merged from all frame types of this sensor */
     uint16_t co2_ppm; /* 0 = module not calibrated */
     float wind_max_kmh; /* highest value received since the app started */
-    int16_t rssi;
+    int16_t rssi; /* dBm, best of the last RSSI_FRAMES frames */
+    int16_t rssi_frames[RSSI_FRAMES];
     uint32_t last_seen; /* any frame */
     uint32_t last_long; /* frame long enough for a full reading */
     uint32_t last_reading; /* full reading; short status frames do not count */

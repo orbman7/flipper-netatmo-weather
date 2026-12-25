@@ -187,7 +187,7 @@ static void draw_module_state(Canvas* canvas, const NetatmoReading* data, uint8_
     }
 }
 
-/* At the right edge, pointing left to the value: this module is the nearest. */
+/* At the right edge, pointing left to the value: this device is the nearest. */
 static void draw_nearest(Canvas* canvas, uint8_t text_y) {
     for(uint8_t i = 0; i < 3; ++i) {
         canvas_draw_line(canvas, 122 + i, text_y - 4 - i, 122 + i, text_y - 4 + i);
@@ -195,13 +195,12 @@ static void draw_nearest(Canvas* canvas, uint8_t text_y) {
     canvas_draw_line(canvas, 125, text_y - 4, 127, text_y - 4);
 }
 
-/* The module with the strongest signal, SENSOR_MAX if there is none.  A base station
- * is no module, and an old signal does not count.  The caller holds the mutex. */
-static uint8_t nearest_module(const App* app) {
+/* The device with the strongest signal, SENSOR_MAX if there is none.  An old signal
+ * does not count.  The caller holds the mutex. */
+static uint8_t nearest_device(const App* app) {
     uint8_t nearest = SENSOR_MAX;
     for(uint8_t i = 0; i < app->sensor_count; ++i) {
         const Sensor* sensor = &app->sensors[i];
-        if(sensor->data.kind == NetatmoKindBase) continue;
         if(furi_get_tick() - sensor->last_seen > STALE_MS) continue;
         if(nearest == SENSOR_MAX || sensor->rssi > app->sensors[nearest].rssi) nearest = i;
     }
@@ -372,7 +371,7 @@ void draw_main(Canvas* canvas, void* context) {
             if(first > 0) canvas_draw_line(canvas, 116 - i, 54 + i, 116 + i, 54 + i);
             if(first + 4 < count) canvas_draw_line(canvas, 116 - i, 62 - i, 116 + i, 62 - i);
         }
-        uint8_t nearest = list_reading == ListReadingSignal ? nearest_module(app) : SENSOR_MAX;
+        uint8_t nearest = list_reading == ListReadingSignal ? nearest_device(app) : SENSOR_MAX;
         canvas_set_font(canvas, FontKeyboard);
         for(uint8_t row = 0; row < 4; ++row) {
             uint8_t index = first + row;

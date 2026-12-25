@@ -45,8 +45,8 @@ Signs in the list:
   full reading.
 - Battery and wireless symbol: battery level and how well the module probably
   hears its base station, as sent by the module. The levels follow Netatmo's limits.
-- Arrow after a signal in dBm: the module that the Flipper receives best, probably the
-  nearest one.
+- Arrow after a signal in dBm: the module or base station that the Flipper receives best,
+  probably the nearest one. It follows you within about half a minute.
 
 Devices are grouped by station, and several stations can be in range. Devices not heard
 for 5 minutes move below the active ones. Frames with impossible values are ignored.

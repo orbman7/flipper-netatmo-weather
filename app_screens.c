@@ -187,10 +187,11 @@ static void draw_module_state(Canvas* canvas, const NetatmoReading* data, uint8_
     }
 }
 
-/* The longer, the nearer: from -100 dBm, hardly received, to -40 dBm, in the same room */
+/* The longer, the nearer: from -100 dBm, hardly received, to -30 dBm.  Right next to a
+ * device, -24 to -36 dBm were measured. */
 static void draw_signal_bar(Canvas* canvas, uint8_t x, uint8_t text_y, int16_t rssi) {
     const int width = 28;
-    int length = (rssi + 100) * width / 60;
+    int length = (rssi + 100) * width / 70;
     if(length < 1) length = 1;
     if(length > width) length = width;
     canvas_draw_frame(canvas, x, text_y - 7, width + 2, 7);

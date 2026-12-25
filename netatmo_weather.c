@@ -50,28 +50,41 @@ static DialogEx* quit_dialog_alloc(App* app) {
     return dialog;
 }
 
+static uint32_t clear_back_to_detail(void* context) {
+    UNUSED(context);
+    return ViewIdDetail;
+}
+
 static void clear_result(DialogExResult result, void* context) {
     App* app = context;
     if(result == DialogExResultCenter) return;
-    if(result == DialogExResultRight) clear_sensors(app);
-    refresh_view(app->view_main);
-    view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+    bool clear = result == DialogExResultRight;
+    if(clear && app->clear_one) remove_selected_sensor(app);
+    if(clear && !app->clear_one) clear_sensors(app);
+    bool to_detail = app->clear_one && !clear;
+    refresh_view(to_detail ? app->view_detail : app->view_main);
+    view_dispatcher_switch_to_view(app->dispatcher, to_detail ? ViewIdDetail : ViewIdMain);
 }
 
-static DialogEx* clear_dialog_alloc(App* app) {
-    DialogEx* dialog = dialog_alloc(app, clear_result);
-    view_set_previous_callback(dialog_ex_get_view(dialog), quit_back);
-    dialog_ex_set_header(dialog, "Clear the list?", 64, 4, AlignCenter, AlignTop);
+/* Asks before clearing the list or removing the selected device: holding OK a
+ * little too long is easy. */
+void clear_ask(App* app, bool one) {
+    DialogEx* dialog = app->clear_dialog;
+    app->clear_one = one;
+    dialog_ex_set_header(
+        dialog, one ? "Remove this device?" : "Clear the list?", 64, 4, AlignCenter, AlignTop);
     dialog_ex_set_text(
         dialog,
-        "It fills again with the next\nsignals. Saved data stays.",
+        one ? "It returns with its next\nsignals. Saved data stays." :
+              "It fills again with the next\nsignals. Saved data stays.",
         64,
         33,
         AlignCenter,
         AlignCenter);
     dialog_ex_set_left_button_text(dialog, "Cancel");
-    dialog_ex_set_right_button_text(dialog, "Clear");
-    return dialog;
+    dialog_ex_set_right_button_text(dialog, one ? "Remove" : "Clear");
+    view_set_previous_callback(dialog_ex_get_view(dialog), one ? clear_back_to_detail : quit_back);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdClear);
 }
 
 /* FAP_VERSION comes from application.fam. */
@@ -193,7 +206,7 @@ static App* app_alloc(void) {
     view_set_previous_callback(dialog_ex_get_view(app->calibrate_dialog), calibrate_back);
     app->prune_dialog = dialog_alloc(app, prune_result);
     app->quit_dialog = quit_dialog_alloc(app);
-    app->clear_dialog = clear_dialog_alloc(app);
+    app->clear_dialog = dialog_alloc(app, clear_result);
     app->about = about_alloc();
 
     app->dispatcher = view_dispatcher_alloc();

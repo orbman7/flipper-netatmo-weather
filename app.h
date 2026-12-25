@@ -139,6 +139,7 @@ typedef struct {
     DialogEx* prune_dialog;
     DialogEx* quit_dialog;
     DialogEx* clear_dialog;
+    bool clear_one; /* only the selected device, not the whole list */
     Widget* about;
     NotificationApp* notifications;
 
@@ -308,6 +309,7 @@ VariableItemList* config_list_alloc(App* app);
 /* --- app_screens.c --- */
 
 App* app_from_model(void* context);
+void clear_ask(App* app, bool one);
 void refresh_view(View* view);
 void draw_main(Canvas* canvas, void* context);
 /* Tom Thumb 4x6 for compact labels */

@@ -32,7 +32,7 @@ can take a few minutes; until then a module shows `waiting`.
 | Right (list) | Next reading: temperature and humidity, CO2, state of the module, signal at the Flipper |
 | Left (list) | Previous reading; from the first one, open [Config](#config) |
 | OK / Back | Open details / go back; in the list, Back asks before closing the app |
-| Right / Left (details) | Open [trends](#trends-and-history) / go back |
+| Right / Left (details) | Open [trends](#trends-and-history) / [CO2 calibration](#co2-calibration) of an indoor module |
 | OK (trends) | Switch between 1, 3, 6, 12 and 24 hours |
 | Hold OK (list / details) | Clear the list / forget this device |
 
@@ -88,8 +88,9 @@ highest and lowest one, and the CO2 calibration.
 ### CO2 calibration
 
 Modules send CO2 as a raw number, so each one needs a reference point. In Config, choose
-the module (last six digits of its ID) under *CO2 calib.* and press OK. The screen shows
-its current calibration, if there is one, and these options:
+the module (last six digits of its ID) under *CO2 calib.* and press OK, or press Left on
+its detail page. The screen shows its current calibration, if there is one, and
+these options:
 
 - **Enter ppm value** (more accurate): type the current value from the Netatmo app. That
   value can be up to 10 minutes old, so the app compares it with the average of the

@@ -171,7 +171,7 @@ void prune_result(DialogExResult result, void* context) {
     if(app->prune_all && result == DialogExResultRight) {
         notification_message(
             app->notifications, history_delete(app) ? &sequence_success : &sequence_error);
-        config_open(app); /* the list of modules can be shorter now */
+        config_open(app, 0); /* the list of modules can be shorter now */
         return;
     } else if(result == DialogExResultRight) {
         app->prune = variable_item_get_current_value_index(app->config_prune);
@@ -209,15 +209,18 @@ static void config_enter(void* context, uint32_t index) {
     if(index != ConfigItemCalibrate) return;
     if(app->indoor_count) {
         calibrate_open(
-            app, app->indoor_ids[variable_item_get_current_value_index(app->config_module)]);
+            app,
+            app->indoor_ids[variable_item_get_current_value_index(app->config_module)],
+            false);
     } else {
         notification_message(app->notifications, &sequence_error);
     }
 }
 
 /* Offers the indoor modules in the list, starting at the selected one, and other
- * calibrated ones, so that their calibration can be deleted. */
-void config_open(App* app) {
+ * calibrated ones, so that their calibration can be deleted.  With an ID it starts at
+ * that one. */
+void config_open(App* app, uint32_t id) {
     uint8_t current = 0;
     app->indoor_count = 0;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
@@ -233,6 +236,9 @@ void config_open(App* app) {
         if(j == app->indoor_count) app->indoor_ids[app->indoor_count++] = app->co2_cal[i].id;
     }
     furi_mutex_release(app->mutex);
+    for(uint8_t i = 0; i < app->indoor_count; ++i) {
+        if(app->indoor_ids[i] == id) current = i;
+    }
     variable_item_set_values_count(app->config_module, app->indoor_count ? app->indoor_count : 1);
     variable_item_set_current_value_index(app->config_module, current);
     config_show_module(app);

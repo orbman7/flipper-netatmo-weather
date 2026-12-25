@@ -241,7 +241,7 @@ static void calibrate_show(App* app, const char* left, const char* right) {
 }
 
 /* The current calibration of a module, NULL if it has none */
-static const NetatmoCo2Cal* calibration_find(const App* app, uint32_t id) {
+const NetatmoCo2Cal* calibration_find(const App* app, uint32_t id) {
     for(uint8_t i = 0; i < app->co2_cal_count; ++i) {
         if(app->co2_cal[i].id == id) return &app->co2_cal[i];
     }
@@ -321,8 +321,10 @@ static const char* const calibrate_options[] = {
     "Enter ppm value",
     "Delete calibration"};
 
-/* What to do with the module chosen in Config */
-void calibrate_open(App* app, uint32_t id) {
+/* What to do with the module chosen in Config or on its detail page */
+void calibrate_open(App* app, uint32_t id, bool from_detail) {
+    if(!app->scan_auto) scan_stop(app); /* its answer is for another module */
+    app->calibrate_from_detail = from_detail;
     app->co2_new = (NetatmoCo2Cal){.id = id};
     app->calibrate_option = CalibrateFresh;
     view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrateMenu);
@@ -370,7 +372,17 @@ void draw_calibrate(Canvas* canvas, void* context) {
 
 bool calibrate_input_callback(InputEvent* event, void* context) {
     App* app = context;
-    if(event->key == InputKeyBack) return false; /* to Config */
+    if(event->key == InputKeyBack) {
+        if(event->type != InputTypeShort && event->type != InputTypeLong) return false;
+        if(app->calibrate_from_detail) {
+            refresh_view(app->view_detail);
+            view_dispatcher_switch_to_view(app->dispatcher, ViewIdDetail);
+        } else {
+            /* A module that is not heard and has no calibration leaves the choice. */
+            config_open(app, app->co2_new.id);
+        }
+        return true;
+    }
     if(event->type != InputTypeShort && event->type != InputTypeRepeat) return false;
     uint8_t count = calibration_find(app, app->co2_new.id) ? 3 : 2;
     uint8_t option = app->calibrate_option;
@@ -410,11 +422,12 @@ void calibrate_result(DialogExResult result, void* context) {
     if(result == DialogExResultRight) {
         if(app->co2_delete) {
             calibrate_delete(app);
-            config_open(app); /* a module that is not heard leaves the choice */
-            return;
+            app->calibrate_option = CalibrateFresh; /* there is nothing to delete now */
+        } else if(app->co2_new.raw) {
+            calibrate_set(app);
         }
-        if(app->co2_new.raw) calibrate_set(app);
     }
     if(!app->scan_auto) scan_stop(app); /* the answer is no longer needed */
-    view_dispatcher_switch_to_view(app->dispatcher, ViewIdConfig);
+    refresh_view(app->view_calibrate);
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdCalibrateMenu);
 }

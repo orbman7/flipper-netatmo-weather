@@ -694,7 +694,7 @@ bool main_input_callback(InputEvent* event, void* context) {
                 refresh_view(app->view_main);
             } else if(event->type == InputTypeShort) {
                 /* Only a new press: the same key also changes values in there. */
-                config_open(app);
+                config_open(app, 0);
             }
             return true;
         case InputKeyRight:
@@ -750,6 +750,21 @@ bool detail_input_callback(InputEvent* event, void* context) {
         case InputKeyRight:
             if(event->type == InputTypeShort) trend_open(app);
             return true;
+        case InputKeyLeft: {
+            if(event->type != InputTypeShort) return true;
+            furi_mutex_acquire(app->mutex, FuriWaitForever);
+            uint32_t id = 0;
+            if(app->selected < app->sensor_count) {
+                const NetatmoReading* data = &app->sensors[app->selected].data;
+                /* A calibrated one is indoor, even before its first full reading. */
+                if(data->kind == NetatmoKindIndoor || calibration_find(app, data->id)) {
+                    id = data->id;
+                }
+            }
+            furi_mutex_release(app->mutex);
+            if(id) calibrate_open(app, id, true);
+            return true;
+        }
         default:
             break;
         }

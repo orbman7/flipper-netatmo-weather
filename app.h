@@ -178,6 +178,7 @@ typedef struct {
     bool co2_delete; /* the question is about deleting co2_new.id instead */
     NetatmoCo2Match co2_match; /* for the ppm value being entered */
     uint8_t calibrate_option;
+    bool calibrate_from_detail; /* Back goes there, otherwise to Config */
     char calibrate_header[16];
     char calibrate_text[96];
     uint8_t prune; /* index in prune_days[] */
@@ -287,10 +288,11 @@ bool previous_list_reading(App* app);
 /* --- app_calibration.c --- */
 
 void scan_stop(App* app);
-void calibrate_open(App* app, uint32_t id);
+void calibrate_open(App* app, uint32_t id, bool from_detail);
 void draw_calibrate(Canvas* canvas, void* context);
 bool calibrate_input_callback(InputEvent* event, void* context);
 void calibrate_auto(App* app, uint32_t id);
+const NetatmoCo2Cal* calibration_find(const App* app, uint32_t id);
 void scan_finish(App* app);
 void calibrate_result(DialogExResult result, void* context);
 
@@ -298,7 +300,7 @@ void calibrate_result(DialogExResult result, void* context);
 
 void prune_at_start(App* app);
 void prune_result(DialogExResult result, void* context);
-void config_open(App* app);
+void config_open(App* app, uint32_t id);
 VariableItemList* config_list_alloc(App* app);
 
 /* --- app_screens.c --- */

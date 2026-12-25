@@ -163,10 +163,10 @@ static App* app_alloc(void) {
     config_load(app);
     app->config_list = config_list_alloc(app);
     app->view_calibrate = create_view(app, draw_calibrate, calibrate_input_callback);
-    view_set_previous_callback(app->view_calibrate, dialog_back);
     app->calibrate_number = number_input_alloc();
     view_set_previous_callback(number_input_get_view(app->calibrate_number), calibrate_back);
     app->calibrate_dialog = dialog_alloc(app, calibrate_result);
+    view_set_previous_callback(dialog_ex_get_view(app->calibrate_dialog), calibrate_back);
     app->prune_dialog = dialog_alloc(app, prune_result);
     app->quit_dialog = quit_dialog_alloc(app);
     app->about = about_alloc();

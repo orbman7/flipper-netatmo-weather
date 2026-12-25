@@ -105,7 +105,7 @@ static void
         } else if(data->fields & NetatmoFieldCo2) {
             snprintf(out, size, "raw %lu", (unsigned long)data->co2_raw);
         } else {
-            snprintf(out, size, "raw --");
+            snprintf(out, size, "--");
         }
         break;
     case ListReadingModule:

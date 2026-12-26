@@ -77,7 +77,8 @@ and press OK. The list of up to 32 IDs is kept in
   with the strongest signal at the Flipper in large digits. Without an outdoor module in
   reach, it takes the nearest other one. A temperature older than 15 minutes is never
   shown: another module takes its place until the usual one is heard again, and without
-  any the list comes back. Any key returns to the list.
+  any the list comes back. On the CO2 overview, it shows the highest CO2 level of the last
+  15 minutes from all calibrated modules. Any key returns to the list.
 - **Blocked**: [blocked devices](#block-a-device); OK unblocks the shown one.
 - **History report**: see [Trends and history](#trends-and-history).
 - **Purge after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or

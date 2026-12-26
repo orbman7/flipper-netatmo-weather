@@ -1,4 +1,5 @@
-/* Screensaver: the temperature in large digits when no key was pressed for a while. */
+/* Screensaver: the temperature or CO2 level in large digits when no key was pressed for a
+ * while. */
 #include "app.h"
 
 /* The shown module only changes for one that is this much stronger, so that two at
@@ -10,9 +11,10 @@
 #define DIGIT_WIDTH  25 /* less if the number does not fit */
 #define DIGIT_LINE   7
 #define DIGIT_GAP    4
-#define UNIT_WIDTH   10
+#define TEMP_WIDTH   10 /* of the unit */
+#define CO2_WIDTH    20
 
-/* An older temperature is never shown. */
+/* An older value is never shown. */
 #define SAVER_MAX_AGE_MS (15 * 60 * 1000)
 
 static bool has_recent_temp(const Sensor* sensor) {
@@ -47,6 +49,40 @@ static const Sensor* nearest_temp(App* app) {
     app->saver_id = best ? best->data.id : 0;
     if(!usual_silent) app->saver_usual_id = app->saver_id;
     return best;
+}
+
+/* The highest recent CO2 level of all calibrated modules in ppm, 0 if there is none.  The
+ * caller holds the mutex. */
+static uint16_t highest_co2(const App* app) {
+    uint16_t highest = 0;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        const Sensor* sensor = &app->sensors[i];
+        if(furi_get_tick() - sensor->last_co2 > SAVER_MAX_AGE_MS) continue;
+        /* 0 without a calibration */
+        if(sensor->co2_ppm > highest) highest = sensor->co2_ppm;
+    }
+    return highest;
+}
+
+/* What to show for the current list screen.  False if there is nothing. */
+static bool saver_text(App* app, char* text, size_t size, bool* co2) {
+    bool found = false;
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    *co2 = app->list_reading == ListReadingCo2;
+    if(*co2) {
+        uint16_t ppm = highest_co2(app);
+        found = ppm != 0;
+        snprintf(text, size, "%u", ppm);
+    } else if(app->list_reading == ListReadingValue) {
+        const Sensor* sensor = nearest_temp(app);
+        found = sensor != NULL;
+        float temp = found ? sensor->data.temp_c : 0;
+        if(app->fahrenheit) temp = netatmo_fahrenheit(temp);
+        if(temp > -0.05f && temp < 0) temp = 0; /* not "-0.0" */
+        snprintf(text, size, "%.1f", (double)temp);
+    }
+    furi_mutex_release(app->mutex);
+    return found;
 }
 
 static uint8_t char_width(char c, uint8_t digit_width) {
@@ -86,34 +122,30 @@ static void draw_char(Canvas* canvas, uint8_t x, char c, uint8_t width) {
 
 static void saver_draw(Canvas* canvas, void* context) {
     App* app = context;
-    char text[12] = "";
-    bool fahrenheit = app->fahrenheit;
-
-    furi_mutex_acquire(app->mutex, FuriWaitForever);
-    const Sensor* sensor = nearest_temp(app);
-    if(sensor) {
-        float temp = sensor->data.temp_c;
-        if(fahrenheit) temp = netatmo_fahrenheit(temp);
-        if(temp > -0.05f && temp < 0) temp = 0; /* not "-0.0" */
-        snprintf(text, sizeof(text), "%.1f", (double)temp);
-    }
-    furi_mutex_release(app->mutex);
-
+    char text[12];
+    bool co2;
     canvas_clear(canvas);
-    if(!*text) return; /* saver_update() is about to hide it */
+    if(!saver_text(app, text, sizeof(text), &co2)) return; /* about to be hidden */
     canvas_set_color(canvas, ColorBlack);
+    uint8_t unit_width = co2 ? CO2_WIDTH : TEMP_WIDTH;
     uint8_t digit_width = DIGIT_WIDTH;
-    while(text_width(text, digit_width) + UNIT_WIDTH > 128)
+    while(text_width(text, digit_width) + unit_width > 128)
         digit_width--;
-    uint8_t x = (128 - text_width(text, digit_width) - UNIT_WIDTH) / 2;
+    uint8_t x = (128 - text_width(text, digit_width) - unit_width) / 2;
     for(const char* c = text; *c; ++c) {
         uint8_t width = char_width(*c, digit_width);
         draw_char(canvas, x, *c, width);
         x += width + DIGIT_GAP;
     }
+    if(co2) {
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str(canvas, x, DIGIT_TOP + 7, "CO2");
+        canvas_draw_str(canvas, x, DIGIT_TOP + 17, "ppm");
+        return;
+    }
     canvas_draw_circle(canvas, x + 2, DIGIT_TOP + 2, 2);
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, x, DIGIT_TOP + 17, fahrenheit ? "F" : "C");
+    canvas_draw_str(canvas, x, DIGIT_TOP + 17, app->fahrenheit ? "F" : "C");
 }
 
 /* Any key only ends the screensaver.  The rest of this key press comes here as well, as
@@ -132,25 +164,21 @@ static void input_seen(const void* message, void* context) {
 }
 
 /* Called regularly: shows the screensaver when it is time, and hides it.  It only starts
- * from the main screen, which is the list with its first reading, and only while there
- * is a temperature to show. */
+ * from the list with temperatures or CO2, and only while there is a value to show. */
 void saver_update(App* app) {
     uint32_t last = app->last_input; /* first: it can change meanwhile */
     uint32_t idle = furi_get_tick() - last;
     uint32_t after = furi_ms_to_ticks(saver_seconds[app->saver_index] * 1000);
-    bool main_screen = app->list_shown && app->list_reading == ListReadingValue;
-    bool show = main_screen && after && idle >= after;
-    if(show) {
-        furi_mutex_acquire(app->mutex, FuriWaitForever);
-        show = nearest_temp(app) != NULL;
-        furi_mutex_release(app->mutex);
-    }
+    char text[12];
+    bool co2;
+    bool show = app->list_shown && after && idle >= after &&
+                saver_text(app, text, sizeof(text), &co2);
     if(show == app->saver_shown) return;
     app->saver_shown = show;
     view_port_enabled_set(app->saver, show);
 }
 
-/* It lies above the main screen, which stays as it is. */
+/* It lies above the list, which stays as it is. */
 void saver_start(App* app) {
     app->last_input = furi_get_tick();
     app->saver = view_port_alloc();

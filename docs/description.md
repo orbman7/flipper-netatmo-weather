@@ -6,7 +6,7 @@ An unofficial receiver for the radio modules of the Netatmo Weather Station (868
 - Additional indoor modules: the same and, after a calibration, estimated CO2.
 - Wind gauge: wind speed, direction, battery.
 - Locate module: helps to find a module by its signal.
-- Screensaver with the temperature in large digits.
+- Screensaver with the temperature or CO2 level in large digits.
 - Saves readings to the SD card as CSV and shows trends and a history report.
 
 Controls:

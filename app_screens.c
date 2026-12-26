@@ -368,15 +368,21 @@ void draw_main(Canvas* canvas, void* context) {
             snprintf(status, sizeof(status), "%u module%s", modules, modules == 1 ? "" : "s");
         }
     }
+    if(radio_ok && count && list_reading == ListReadingCo2) title = "CO2 overview";
+    if(radio_ok && count && list_reading == ListReadingModule) title = "Module status";
     bool finding = radio_ok && count && list_reading == ListReadingSignal;
     if(finding) {
-        title = "Find a module";
+        title = "Locate module";
         snprintf(status, sizeof(status), "signal, dBm");
     }
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str(canvas, 2, 9, title);
+    uint16_t title_width = canvas_string_width(canvas, title);
     canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, status);
+    /* With several base stations it can be too long for a long title. */
+    if(title_width + canvas_string_width(canvas, status) <= 120) {
+        canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, status);
+    }
     canvas_draw_line(canvas, 0, 11, 127, 11);
 
     if(count == 0) {

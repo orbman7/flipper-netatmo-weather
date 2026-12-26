@@ -20,7 +20,7 @@ static bool has_recent_temp(const Sensor* sensor) {
            furi_get_tick() - sensor->last_reading <= SAVER_MAX_AGE_MS;
 }
 
-/* The nearest outdoor module, by its signal as in "Find a module", or the nearest other
+/* The nearest outdoor module, by its signal as in "Locate module", or the nearest other
  * one if no outdoor module is in reach.  NULL if there is no recent temperature.  While
  * the usual module is silent, another one takes its place, but only until it is heard
  * again.  The caller holds the mutex. */

@@ -30,8 +30,8 @@ minutes; until then a module shows `waiting`.
 | Control | Action |
 | --- | --- |
 | Up/Down | Select a device |
-| Right (list) | Next reading: temperature and humidity, CO2, state of the module, [find a module](#find-a-module) |
-| Left (list) | Previous reading; from the first one, open [Config](#config) |
+| Right (list) | Next screen: temperature and humidity, CO2 overview, module status, [locate module](#locate-module) |
+| Left (list) | Previous screen; from the first one, open [Config](#config) |
 | OK / Back | Open details / go back; in the list, Back asks before closing the app |
 | Right / Left (details) | Open [trends](#trends-and-history) / [CO2 calibration](#co2-calibration) of an indoor module |
 | OK (trends) | Switch between 1, 3, 6, 12 and 24 hours |
@@ -51,9 +51,9 @@ Signs in the list:
 Devices are grouped by station, and several stations can be in range. Devices not heard
 for 5 minutes move below the active ones. Frames with impossible values are ignored.
 
-### Find a module
+### Locate module
 
-The last reading in the list shows how well the Flipper receives each device: the longer
+The last screen of the list shows how well the Flipper receives each device: the longer
 the bar, the closer it probably is. The arrow marks the strongest signal. Walk slowly, as
 a new position can take half a minute to show.
 

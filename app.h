@@ -222,6 +222,7 @@ typedef struct {
     uint8_t saver_index; /* in saver_seconds[] */
     bool saver_shown;
     uint32_t saver_id; /* module shown last */
+    uint32_t saver_usual_id; /* the same, unless that one stands in for this one */
     FuriPubSub* input_events;
     FuriPubSubSubscription* input_subscription;
     volatile uint32_t last_input; /* any key */

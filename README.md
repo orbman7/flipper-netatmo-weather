@@ -75,8 +75,9 @@ and press OK. The list of up to 32 IDs is kept in
 - **Screensaver**: without a key press for 2 minutes (or 30 s, or `Off`) on the main
   screen, the list with temperatures, it shows the temperature from the outdoor module
   with the strongest signal at the Flipper in large digits. Without an outdoor module in
-  reach, it takes the nearest other one. It does not start if no module has sent a
-  temperature in the last 10 minutes. Any key returns to the list.
+  reach, it takes the nearest other one. A temperature older than 15 minutes is never
+  shown: another module takes its place until the usual one is heard again, and without
+  any the list comes back. Any key returns to the list.
 - **Blocked**: [blocked devices](#block-a-device); OK unblocks the shown one.
 - **History report**: see [Trends and history](#trends-and-history).
 - **Purge after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or

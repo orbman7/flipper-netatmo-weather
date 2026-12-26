@@ -12,24 +12,40 @@
 #define DIGIT_GAP    4
 #define UNIT_WIDTH   10
 
+/* An older temperature is never shown. */
+#define SAVER_MAX_AGE_MS (15 * 60 * 1000)
+
+static bool has_recent_temp(const Sensor* sensor) {
+    return (sensor->data.fields & NetatmoFieldTemp) &&
+           furi_get_tick() - sensor->last_reading <= SAVER_MAX_AGE_MS;
+}
+
 /* The nearest outdoor module, by its signal as in "Find a module", or the nearest other
- * one if no outdoor module is in reach.  NULL if nobody sent a temperature lately.  The
- * caller holds the mutex. */
+ * one if no outdoor module is in reach.  NULL if there is no recent temperature.  While
+ * the usual module is silent, another one takes its place, but only until it is heard
+ * again.  The caller holds the mutex. */
 static const Sensor* nearest_temp(App* app) {
+    bool usual_silent = false;
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        const Sensor* sensor = &app->sensors[i];
+        if(sensor->data.id == app->saver_usual_id) usual_silent = !has_recent_temp(sensor);
+    }
+    uint32_t preferred = usual_silent ? app->saver_id : app->saver_usual_id;
     const Sensor* best = NULL;
     int best_score = 0;
     for(uint8_t i = 0; i < app->sensor_count; ++i) {
         const Sensor* sensor = &app->sensors[i];
-        if(!(sensor->data.fields & NetatmoFieldTemp) || sensor_age(sensor) > STALE_MS) continue;
+        if(!has_recent_temp(sensor)) continue;
         int score = sensor->rssi;
         if(sensor->data.kind == NetatmoKindOutdoor) score += 1000;
-        if(sensor->data.id == app->saver_id) score += SAVER_STRONGER_DB;
+        if(sensor->data.id == preferred) score += SAVER_STRONGER_DB;
         if(!best || score > best_score) {
             best = sensor;
             best_score = score;
         }
     }
     app->saver_id = best ? best->data.id : 0;
+    if(!usual_silent) app->saver_usual_id = app->saver_id;
     return best;
 }
 

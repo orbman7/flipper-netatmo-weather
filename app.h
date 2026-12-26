@@ -57,6 +57,7 @@
 #define HEARD_MS      (1500 - REFRESH_MS / 2)
 #define HEARD_LONG_MS (2000 - REFRESH_MS / 2)
 #define EVENT_FRAME   1
+#define EVENT_WAKE    2 /* a key ends the screensaver */
 #define RSSI_HISTORY  6
 #define RSSI_FRAMES   4 /* about 25 s, a device sends every 6 s */
 
@@ -89,6 +90,7 @@ typedef enum {
     ConfigItemCalibrate,
     ConfigItemAlert,
     ConfigItemBeep,
+    ConfigItemSaver,
     ConfigItemBlocked,
     ConfigItemPrune,
     ConfigItemHistory,
@@ -216,6 +218,14 @@ typedef struct {
     bool co2_beep;
     volatile bool fahrenheit; /* on the screen only, the CSV keeps Celsius */
 
+    ViewPort* saver; /* the screensaver */
+    uint8_t saver_index; /* in saver_seconds[] */
+    bool saver_shown;
+    uint32_t saver_id; /* module shown last */
+    FuriPubSub* input_events;
+    FuriPubSubSubscription* input_subscription;
+    volatile uint32_t last_input; /* any key */
+
     uint32_t csv_rows; /* written since the app started */
     CsvRow csv_waiting[CSV_WAITING_MAX]; /* oldest first */
     uint8_t csv_waiting_count;
@@ -260,6 +270,11 @@ typedef struct {
 /* Data older than this is deleted; 0 = never. */
 static const uint8_t prune_days[] = {0, 7, 30, 90, 180};
 #define PRUNE_COUNT (sizeof(prune_days) / sizeof(prune_days[0]))
+
+/* The screensaver starts after this time without a key; 0 = never. */
+static const uint8_t saver_seconds[] = {0, 30, 120};
+#define SAVER_COUNT   (sizeof(saver_seconds) / sizeof(saver_seconds[0]))
+#define SAVER_DEFAULT 2
 
 /* --- app_storage.c --- */
 
@@ -364,5 +379,11 @@ void trend_open(App* app);
 void trend_close(App* app);
 void draw_trend(Canvas* canvas, void* context);
 bool trend_input_callback(InputEvent* event, void* context);
+
+/* --- app_saver.c --- */
+
+void saver_start(App* app);
+void saver_stop(App* app);
+void saver_update(App* app);
 
 /* --- netatmo_weather.c --- */

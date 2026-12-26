@@ -30,6 +30,18 @@ static void config_beep_changed(VariableItem* item) {
     if(!config_save(app)) notification_message(app->notifications, &sequence_error);
 }
 
+static void config_show_saver(VariableItem* item, uint8_t index) {
+    static const char* const names[SAVER_COUNT] = {"Off", "30 s", "2 min"};
+    variable_item_set_current_value_text(item, names[index]);
+}
+
+static void config_saver_changed(VariableItem* item) {
+    App* app = variable_item_get_context(item);
+    app->saver_index = variable_item_get_current_value_index(item);
+    config_show_saver(item, app->saver_index);
+    if(!config_save(app)) notification_message(app->notifications, &sequence_error);
+}
+
 static void config_region_changed(VariableItem* item) {
     App* app = variable_item_get_context(item);
     app->region_us = variable_item_get_current_value_index(item) == 1;
@@ -274,6 +286,9 @@ VariableItemList* config_list_alloc(App* app) {
     item = variable_item_list_add(list, "CO2 beep", 2, config_beep_changed, app);
     variable_item_set_current_value_index(item, app->co2_beep ? 1 : 0);
     variable_item_set_current_value_text(item, app->co2_beep ? "On" : "Off");
+    item = variable_item_list_add(list, "Screensaver", SAVER_COUNT, config_saver_changed, app);
+    variable_item_set_current_value_index(item, app->saver_index);
+    config_show_saver(item, app->saver_index);
     app->config_blocked = variable_item_list_add(list, "Blocked", 1, config_blocked_changed, app);
     app->config_prune =
         variable_item_list_add(list, "Purge after", PRUNE_COUNT, prune_changed, app);

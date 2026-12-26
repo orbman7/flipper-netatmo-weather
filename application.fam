@@ -19,6 +19,7 @@ App(
         "app_config.c",
         "app_screens.c",
         "app_history.c",
+        "app_saver.c",
         "netatmo_protocol.c",
         "netatmo_history.c",
     ],

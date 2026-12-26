@@ -76,10 +76,15 @@ static void tick_event_callback(void* context) {
     prune_at_start(app);
     arrange_sensors(app);
     if(app->trend) trend_update(app);
+    saver_update(app);
 }
 
 static bool custom_event_callback(void* context, uint32_t event) {
     App* app = context;
+    if(event == EVENT_WAKE) {
+        saver_update(app);
+        return true;
+    }
     if(event != EVENT_FRAME) return false;
 
     RxFrame frame;
@@ -125,6 +130,7 @@ static void refresh_timer_callback(void* context) {
     refresh_view(app->view_detail);
     refresh_view(app->view_report);
     refresh_view(app->view_trend);
+    view_port_update(app->saver);
 }
 
 static void list_enter(void* context) {
@@ -198,6 +204,7 @@ static App* app_alloc(void) {
     view_dispatcher_add_view(app->dispatcher, ViewIdDevice, app->view_device);
     view_dispatcher_add_view(app->dispatcher, ViewIdAbout, widget_get_view(app->about));
     view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
+    saver_start(app);
 
     /* Bring the radio up *before* the main view is shown: radio_start() takes
      * tens of milliseconds and nothing repaints until the 500 ms timer tick,
@@ -225,6 +232,7 @@ static void app_free(App* app) {
     radio_stop(app);
     scan_stop(app);
     csv_stop(app);
+    saver_stop(app);
     if(app->report) report_close(app);
     if(app->trend) trend_close(app);
 

@@ -72,6 +72,11 @@ and press OK. The list of up to 32 IDs is kept in
 - **CO2 calib.**: see [CO2 calibration](#co2-calibration).
 - **CO2 alert ppm**: CO2 values from this level on (default 1600) are highlighted.
 - **CO2 beep**: beeps for each received value at or above that level.
+- **Screensaver**: without a key press for 2 minutes (or 30 s, or `Off`) on the main
+  screen, the list with temperatures, it shows the temperature from the outdoor module
+  with the strongest signal at the Flipper in large digits. Without an outdoor module in
+  reach, it takes the nearest other one. It does not start if no module has sent a
+  temperature in the last 10 minutes. Any key returns to the list.
 - **Blocked**: [blocked devices](#block-a-device); OK unblocks the shown one.
 - **History report**: see [Trends and history](#trends-and-history).
 - **Purge after**: deletes CSV files and CO2 calibrations older than 7, 30, 90 or
@@ -190,7 +195,7 @@ gcc -std=gnu11 -Wall -Wextra -Werror -O1 -o /tmp/test_history \
 | File | Content |
 | --- | --- |
 | `netatmo_weather.c`, `app.h` | start, end and shared state of the app |
-| `app_*.c` | screens, history, Config, calibration, device list, storage, receiver |
+| `app_*.c` | screens, screensaver, history, Config, calibration, device list, storage, receiver |
 | `netatmo_protocol.*` | decoder, CO2 formula, CSV format (also runs on a PC) |
 | `netatmo_history.*` | statistics and trends from the CSV files (also runs on a PC) |
 | `tests/` | PC tests and a USB frame recorder |

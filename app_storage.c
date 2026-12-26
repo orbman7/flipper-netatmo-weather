@@ -16,6 +16,7 @@
 #define CONFIG_PRUNE   "Prune days"
 #define CONFIG_ALERT   "CO2 alert ppm"
 #define CONFIG_BEEP    "CO2 beep"
+#define CONFIG_SAVER   "Screensaver seconds"
 
 /* Settings and calibrations: a power loss while saving must not destroy them.  The
  * text is first written to a second file with an end mark, then to the real one, and
@@ -81,6 +82,7 @@ static void small_file_recover(const char* path) {
 void config_load(App* app) {
     app->co2_alert = CO2_ALERT_DEFAULT;
     app->co2_beep = true;
+    app->saver_index = SAVER_DEFAULT;
     small_file_recover(CONFIG_PATH);
     Storage* storage = furi_record_open(RECORD_STORAGE);
     FlipperFormat* file = flipper_format_file_alloc(storage);
@@ -112,6 +114,13 @@ void config_load(App* app) {
         flipper_format_rewind(file);
         bool beep = true;
         if(flipper_format_read_bool(file, CONFIG_BEEP, &beep, 1)) app->co2_beep = beep;
+        flipper_format_rewind(file);
+        uint32_t seconds = 0;
+        if(flipper_format_read_uint32(file, CONFIG_SAVER, &seconds, 1)) {
+            for(uint8_t i = 0; i < SAVER_COUNT; ++i) {
+                if(saver_seconds[i] == seconds) app->saver_index = i;
+            }
+        }
     }
     furi_string_free(text);
     flipper_format_free(file);
@@ -124,13 +133,15 @@ bool config_save(const App* app) {
         text,
         sizeof(text),
         "Filetype: " CONFIG_TYPE "\nVersion: %u\n" CONFIG_TEMP ": %s\n" CONFIG_REGION
-        ": %s\n" CONFIG_PRUNE ": %u\n" CONFIG_ALERT ": %u\n" CONFIG_BEEP ": %s\n",
+        ": %s\n" CONFIG_PRUNE ": %u\n" CONFIG_ALERT ": %u\n" CONFIG_BEEP ": %s\n" CONFIG_SAVER
+        ": %u\n",
         CONFIG_VERSION,
         app->fahrenheit ? "F" : "C",
         app->region_us ? "US" : "EU",
         prune_days[app->prune],
         app->co2_alert,
-        app->co2_beep ? "true" : "false");
+        app->co2_beep ? "true" : "false",
+        saver_seconds[app->saver_index]);
     return small_file_save(CONFIG_PATH, text, size);
 }
 

@@ -102,9 +102,15 @@ typedef struct {
 #define NETATMO_CO2_RATE      451e-7f /* per count */
 #define NETATMO_CO2_OFFSET    2000.0f /* ppm */
 #define NETATMO_FRESH_AIR_PPM 420
+/* The signal rises by 23500 counts from 5000 ppm, the most a module measures, to 420. */
+#define NETATMO_CO2_RISE_MAX  25000
 
 /* Estimated CO2 in ppm, clamped to 300..5000. */
 uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw);
+
+/* True if a signal gives less CO2 than fresh air has, so the calibration is too low.
+ * False if the signal is too far off to be real. */
+bool netatmo_co2_below_fresh_air(const NetatmoCo2Cal* cal, uint32_t raw);
 
 /* Received CO2 signals, to compare with a value from the Netatmo app */
 typedef struct {

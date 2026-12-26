@@ -105,6 +105,7 @@ static bool custom_event_callback(void* context, uint32_t event) {
         }
         FURI_LOG_I(TAG, "raw %s", hex);
         if(frame.reading.fields & NetatmoFieldCo2) {
+            calibrate_low(app, frame.reading.id, frame.reading.co2_raw);
             calibrate_auto(app, frame.reading.id);
             co2_alarm(app, frame.reading.id);
         }

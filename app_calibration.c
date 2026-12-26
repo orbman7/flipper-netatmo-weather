@@ -201,6 +201,22 @@ static void calibrate_repeat(App* app, uint32_t id, uint32_t raw) {
         saved ? "" : ", cannot save");
 }
 
+/* Called for each CO2 frame.  There is no less CO2 than in fresh air, so a value below
+ * that becomes the new calibration at once. */
+void calibrate_low(App* app, uint32_t id, uint32_t raw) {
+    const NetatmoCo2Cal* cal = calibration_find(app, id);
+    if(!cal || !netatmo_co2_below_fresh_air(cal, raw)) return;
+    uint16_t ppm = netatmo_co2_ppm(cal, raw);
+    bool saved = calibration_store(
+        app, (NetatmoCo2Cal){.id = id, .raw = raw, .ppm = NETATMO_FRESH_AIR_PPM});
+    FURI_LOG_I(
+        TAG,
+        "%08lX %u ppm is below fresh air: recalibrated%s",
+        (unsigned long)id,
+        ppm,
+        saved ? "" : ", cannot save");
+}
+
 /* Called for each CO2 frame.  Today is left out: during an airing the level may
  * still be falling.  If a search is running, the next frame tries again. */
 void calibrate_auto(App* app, uint32_t id) {

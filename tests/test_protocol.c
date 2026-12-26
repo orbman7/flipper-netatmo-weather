@@ -236,6 +236,19 @@ int main(void) {
     assert(netatmo_co2_ppm(&cals[0], 0) == 5000);
     assert(netatmo_co2_ppm(&cals[0], 0xffffffff) == 300);
 
+    /* Below fresh air: only until that signal is the new calibration. */
+    NetatmoCo2Cal low = {0, 157000, 420, 0, 0};
+    assert(!netatmo_co2_below_fresh_air(&low, 157000));
+    assert(!netatmo_co2_below_fresh_air(&low, 156000));
+    assert(netatmo_co2_below_fresh_air(&low, 157100));
+    assert(netatmo_co2_below_fresh_air(&low, 157000 + 23500)); /* was set at 5000 ppm */
+    assert(!netatmo_co2_below_fresh_air(&low, 0));
+    assert(!netatmo_co2_below_fresh_air(&low, 0xffffffff));
+    for(uint32_t raw = 100000; raw < 200000; raw += 7) {
+        low.raw = raw;
+        assert(!netatmo_co2_below_fresh_air(&low, raw));
+    }
+
     /* Calibration file: bad or short lines must not swallow the next one. */
     NetatmoCo2Cal parsed[3];
     const char* text = "01123403 155716 736 1706\r\n\n# note\n01123404 147083\n"

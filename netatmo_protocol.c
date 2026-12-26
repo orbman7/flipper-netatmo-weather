@@ -318,6 +318,11 @@ uint16_t netatmo_co2_ppm(const NetatmoCo2Cal* cal, uint32_t raw) {
     return (uint16_t)(ppm + 0.5f);
 }
 
+bool netatmo_co2_below_fresh_air(const NetatmoCo2Cal* cal, uint32_t raw) {
+    if((int64_t)raw - (int64_t)cal->raw > NETATMO_CO2_RISE_MAX) return false;
+    return netatmo_co2_ppm(cal, raw) < NETATMO_FRESH_AIR_PPM;
+}
+
 bool netatmo_co2_match(
     const NetatmoCo2Sample* samples,
     uint8_t count,

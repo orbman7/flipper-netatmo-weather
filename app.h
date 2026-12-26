@@ -316,6 +316,7 @@ void scan_stop(App* app);
 void calibrate_open(App* app, uint32_t id, bool from_detail);
 void draw_calibrate(Canvas* canvas, void* context);
 bool calibrate_input_callback(InputEvent* event, void* context);
+void calibrate_low(App* app, uint32_t id, uint32_t raw);
 void calibrate_auto(App* app, uint32_t id);
 const NetatmoCo2Cal* calibration_find(const App* app, uint32_t id);
 void scan_finish(App* app);

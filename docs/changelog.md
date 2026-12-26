@@ -1,3 +1,7 @@
+Unreleased:
+
+- CO2 calibration: a value below 420 ppm from a calibrated module becomes its new fresh air level at once.
+
 v1.1:
 
 - Shows the battery level and the link to the base station as icons, together on one screen.

@@ -115,7 +115,9 @@ these options:
   compare with: if its room was not aired, all its values will be much too low.
 - **Delete calibration**: removes it, for example if it is wrong.
 
-After 7 days the app repeats the calibration with fresh air by itself if the room was
+If a calibrated module sends a value below 420 ppm, the app takes that value as fresh air
+and calibrates the module again at once, because air outside does not have less CO2.
+After 7 days the app also repeats the calibration with fresh air by itself if the room was
 aired, and otherwise keeps the old one.
 
 ## Protocol
